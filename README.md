@@ -30,6 +30,8 @@ Pré-requisitos: Docker e Docker Compose.
 
 ```bash
 cp .env.example .env
+# Defina JWT_SECRET no .env com um segredo aleatorio de pelo menos 32 caracteres.
+# Para testar com as contas de exemplo, acrescente ALLOW_DEMO_ACCOUNTS=true ao .env.
 docker compose up --build
 ```
 
@@ -100,6 +102,35 @@ npm run dev                # http://localhost:5173, com proxy para a API local
   - Tokens de API de longa duração, gerenciados em **Configurações → Integrações/API**
     dentro do painel web (criação/revogação), usados como `Authorization: Bearer iti_...`.
 - Erros padronizados: `{ "error": { "code", "message", "details" } }`.
+
+## Sessões, integrações e dados offline
+
+- Em instalações web com HTTPS, configure `WEB_COOKIE_SECURE=true`. O navegador usa um cookie `HttpOnly` para renovação e mantém o token de acesso em memória. Sessões web anteriores à atualização precisam fazer login novamente.
+- Tokens de integração podem receber `empresas`, `permissoes` (objeto que associa cada módulo a uma lista de ações) e `validadeDias` em `POST /api/v1/api-tokens`. O padrão de emissão é leitura de inventário em TI por 30 dias. As permissões e empresas da conta emissora também são verificadas durante o uso. A migração reduz tokens anteriores à leitura de inventário por 30 dias e exige um emissor ativo. Revise as integrações que gravam dados antes de atualizar.
+- Sincronize as operações pendentes na versão anterior do mobile antes da atualização. O novo app usa armazenamento separado por servidor e conta. A fila antiga permanece no dispositivo, sem reenvio automático, pois as operações gravadas nela não identificam o autor.
+
+## Backup e restauração
+
+Para um backup consistente, pause as gravações durante a cópia. Guarde o dump do PostgreSQL e os arquivos de `api_uploads` e `api_private_files` juntos, em local com acesso restrito. Use os valores de `DB_USER` e `DB_NAME` da instalação.
+
+```sh
+docker compose exec -T db pg_dump -Fc -U inventario -d inventario_ti -f /tmp/inventario.dump
+docker compose cp db:/tmp/inventario.dump ./inventario.dump
+docker compose exec -T api tar -czf /tmp/inventario-arquivos.tar.gz -C /app uploads private-files
+docker compose cp api:/tmp/inventario-arquivos.tar.gz ./inventario-arquivos.tar.gz
+```
+
+Teste a restauração em um projeto Compose isolado com banco vazio e volumes próprios. Suba primeiro o banco, copie o dump e restaure antes de iniciar a API. Em seguida, copie o arquivo para o serviço `api` do ambiente de restauração e extraia em `/app`.
+
+```sh
+docker compose cp ./inventario.dump db:/tmp/inventario.dump
+docker compose exec -T db pg_restore --exit-on-error --no-owner -U inventario -d inventario_ti /tmp/inventario.dump
+docker compose up -d --wait
+docker compose cp ./inventario-arquivos.tar.gz api:/tmp/inventario-arquivos.tar.gz
+docker compose exec -T api tar -xzf /tmp/inventario-arquivos.tar.gz -C /app
+```
+
+Confira login, contagens de ativos, download de uma foto e geração de um termo após restaurar.
 
 ## Stack
 

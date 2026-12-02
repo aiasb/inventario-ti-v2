@@ -15,26 +15,40 @@ export const requireAuth = asyncHandler(async (req, res, next) => {
   if (token.startsWith('iti_')) {
     const hash = hashToken(token);
     const { rows } = await query(
-      `SELECT id, nome, revoked FROM api_tokens WHERE token_hash = $1 LIMIT 1`,
+      `SELECT t.id, t.nome, t.permissoes, u.id AS usuario_id, u.perfil_id,
+         ARRAY(SELECT e.slug FROM usuario_empresas ue JOIN empresas e ON e.id = ue.empresa_id
+               WHERE ue.usuario_id = u.id AND e.ativo AND e.slug = ANY(t.empresas)) AS empresas
+       FROM api_tokens t JOIN usuarios u ON u.id = t.criado_por
+       WHERE t.token_hash = $1 AND NOT t.revoked AND t.expires_at > now()
+         AND u.ativo AND NOT u.bloqueado AND u.deleted_at IS NULL`,
       [hash]
     );
     const apiToken = rows[0];
-    if (!apiToken || apiToken.revoked) {
+    if (!apiToken) {
       throw unauthorized('Token de API inválido ou revogado.');
     }
     query(`UPDATE api_tokens SET ultimo_uso = now() WHERE id = $1`, [apiToken.id]).catch(() => {});
-    req.user = { id: null, nome: apiToken.nome, perfil: 'Administrador', viaApiToken: true };
+    req.user = {
+      id: apiToken.usuario_id, nome: apiToken.nome, perfilId: apiToken.perfil_id,
+      viaApiToken: true, apiTokenId: apiToken.id,
+      tokenEmpresas: apiToken.empresas, tokenPermissoes: apiToken.permissoes,
+    };
     return next();
   }
 
   try {
     const payload = verifyToken(token);
     if (payload.type !== 'access') throw new Error('tipo de token inválido');
+    const { rows: [account] } = await query(
+      'SELECT u.perfil_id, p.nome AS perfil FROM usuarios u JOIN perfis p ON p.id = u.perfil_id WHERE u.id = $1 AND u.ativo AND NOT u.bloqueado AND u.deleted_at IS NULL',
+      [payload.sub]
+    );
+    if (!account) throw unauthorized('Conta indisponivel.');
     req.user = {
       id: payload.sub,
       email: payload.email,
-      perfil: payload.perfil,
-      perfilId: payload.perfilId,
+      perfil: account.perfil,
+      perfilId: account.perfil_id,
       nome: payload.nome,
     };
     return next();
@@ -45,19 +59,30 @@ export const requireAuth = asyncHandler(async (req, res, next) => {
 
 const ACAO_COLUMN = { ver: 'pode_ver', criar: 'pode_criar', editar: 'pode_editar', excluir: 'pode_excluir' };
 
+export const EMPRESA_POR_MODULO_TOKEN = Object.freeze({
+  inventario: 'ti', manutencoes: 'ti', termos: 'ti', responsaveis: 'ti', cadastros: 'ti',
+  radios: 'geotecnologia', manutencoesRadios: 'geotecnologia', ocorrencias: 'geotecnologia',
+  cadastrosGeo: 'geotecnologia', colaboradores: 'geotecnologia', responsaveisGeo: 'geotecnologia',
+});
+
+function tokenAllows(user, modulo, acao) {
+  return !user?.viaApiToken || (
+    user.tokenEmpresas.includes(EMPRESA_POR_MODULO_TOKEN[modulo]) &&
+    user.tokenPermissoes[modulo]?.includes(acao)
+  );
+}
+
 /**
  * Verifica, em tempo real, se o perfil do usuário autenticado tem a
  * permissão pedida para o módulo informado (tabela perfil_permissoes).
- * Tokens de API de longa duração (uso do app Android) sempre têm acesso
- * total. A checagem consulta o banco a cada requisição (em vez de embutir
+ * A checagem consulta o banco a cada requisição (em vez de embutir
  * as permissões no JWT) para que mudanças feitas na tela de Perfis de
  * acesso valham imediatamente, sem exigir novo login.
  */
 export const requirePermission = (modulo, acao) =>
   asyncHandler(async (req, res, next) => {
-    if (req.user?.viaApiToken) return next();
     const column = ACAO_COLUMN[acao];
-    if (!req.user?.perfilId || !column) {
+    if (!req.user?.perfilId || !column || !tokenAllows(req.user, modulo, acao)) {
       throw forbidden('Seu perfil não tem permissão para executar esta ação.');
     }
     const { rows } = await query(
@@ -78,14 +103,14 @@ export const requirePermission = (modulo, acao) =>
  */
 export const requireAnyPermission = (modulos, acao) =>
   asyncHandler(async (req, res, next) => {
-    if (req.user?.viaApiToken) return next();
+    const allowed = modulos.filter((modulo) => tokenAllows(req.user, modulo, acao));
     const column = ACAO_COLUMN[acao];
-    if (!req.user?.perfilId || !column) {
+    if (!req.user?.perfilId || !column || !allowed.length) {
       throw forbidden('Seu perfil não tem permissão para executar esta ação.');
     }
     const { rows } = await query(
       `SELECT 1 FROM perfil_permissoes WHERE perfil_id = $1 AND modulo = ANY($2::text[]) AND ${column} = TRUE`,
-      [req.user.perfilId, modulos]
+      [req.user.perfilId, allowed]
     );
     if (!rows[0]) {
       throw forbidden('Seu perfil não tem permissão para executar esta ação.');
@@ -97,12 +122,12 @@ export const requireAnyPermission = (modulos, acao) =>
  * Verifica se o usuário autenticado tem acesso à empresa informada (tabela
  * usuario_empresas) — controla se ele pode ver/editar dados de TI ou de
  * Geotecnologia, independente do que seu perfil permite dentro do módulo.
- * Tokens de API de longa duração sempre têm acesso total.
  */
 export const requireEmpresa = (slug) =>
   asyncHandler(async (req, res, next) => {
-    if (req.user?.viaApiToken) return next();
-    if (!req.user?.id) throw forbidden('Você não tem acesso a esta empresa.');
+    if (!req.user?.id || (req.user.viaApiToken && !req.user.tokenEmpresas.includes(slug))) {
+      throw forbidden('Você não tem acesso a esta empresa.');
+    }
     const { rows } = await query(
       `SELECT 1 FROM usuario_empresas ue
        JOIN empresas e ON e.id = ue.empresa_id

@@ -1,11 +1,10 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { query } from '../db.js';
+import { query, transaction } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, unauthorized } from '../utils/errors.js';
 import { signAccessToken, signRefreshToken, verifyToken, hashToken } from '../utils/jwt.js';
 import { requireAuth } from '../middleware/auth.js';
-import { config } from '../config.js';
 
 const router = Router();
 
@@ -49,9 +48,33 @@ const USER_SELECT = `
   JOIN perfis p ON p.id = u.perfil_id
 `;
 
-function refreshExpiryDate() {
-  const days = parseInt((config.jwt.refreshExpiresIn || '30d').replace('d', ''), 10) || 30;
-  return new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+function refreshExpiryDate(token) {
+  return new Date(verifyToken(token).exp * 1000);
+}
+
+const WEB_REFRESH_COOKIE = 'iti_refresh';
+const webCookieOptions = {
+  httpOnly: true,
+  sameSite: 'strict',
+  secure: process.env.WEB_COOKIE_SECURE === 'true',
+  path: '/api/v1/auth',
+};
+
+function webSession(req) {
+  return req.get('X-Inventario-Session') === 'web';
+}
+
+function receiveRefreshToken(req) {
+  if (!webSession(req)) return req.body?.refreshToken;
+  const cookie = (req.get('Cookie') ?? '').split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(WEB_REFRESH_COOKIE + '='));
+  return cookie?.slice(WEB_REFRESH_COOKIE.length + 1);
+}
+
+function refreshResponse(req, res, refreshToken, expires) {
+  if (!webSession(req)) return { refreshToken };
+  res.cookie(WEB_REFRESH_COOKIE, refreshToken, { ...webCookieOptions, expires });
+  return {};
 }
 
 /**
@@ -95,14 +118,15 @@ router.post(
 
     const accessToken = signAccessToken({ id: user.id, email: user.email, nome: user.nome, perfil: user.perfil_nome, perfilId: user.perfil_id });
     const refreshToken = signRefreshToken(user);
+    const expires = refreshExpiryDate(refreshToken);
     await query(
       `INSERT INTO refresh_tokens (usuario_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4)`,
-      [user.id, hashToken(refreshToken), req.headers['user-agent'] || null, refreshExpiryDate()]
+      [user.id, hashToken(refreshToken), req.headers['user-agent'] || null, expires]
     );
 
     res.json({
       accessToken,
-      refreshToken,
+      ...refreshResponse(req, res, refreshToken, expires),
       usuario: {
         ...sanitizeUser(user),
         permissoes: await loadPermissoesMap(user.perfil_id),
@@ -125,7 +149,7 @@ router.post(
 router.post(
   '/refresh',
   asyncHandler(async (req, res) => {
-    const { refreshToken } = req.body;
+    const refreshToken = receiveRefreshToken(req);
     if (!refreshToken) throw badRequest('Informe o refreshToken.');
 
     let payload;
@@ -136,33 +160,36 @@ router.post(
     }
     if (payload.type !== 'refresh') throw unauthorized('Token informado não é um refresh token.');
 
-    const hash = hashToken(refreshToken);
-    const { rows } = await query(
-      `SELECT * FROM refresh_tokens WHERE token_hash = $1 AND usuario_id = $2 LIMIT 1`,
-      [hash, payload.sub]
-    );
-    const stored = rows[0];
-    if (!stored || stored.revoked || new Date(stored.expires_at) < new Date()) {
-      throw unauthorized('Refresh token inválido, revogado ou expirado.');
-    }
+    const tokens = await transaction(async () => {
+      const hash = hashToken(refreshToken);
+      const { rows } = await query(
+        `SELECT * FROM refresh_tokens WHERE token_hash = $1 AND usuario_id = $2 LIMIT 1 FOR UPDATE`,
+        [hash, payload.sub]
+      );
+      const stored = rows[0];
+      if (!stored || stored.revoked || new Date(stored.expires_at) < new Date()) {
+        throw unauthorized('Refresh token inválido, revogado ou expirado.');
+      }
 
-    const { rows: userRows } = await query(
-      `${USER_SELECT} WHERE u.id = $1 AND u.deleted_at IS NULL LIMIT 1`,
-      [payload.sub]
-    );
-    const user = userRows[0];
-    if (!user || !user.ativo) throw unauthorized('Usuário inválido ou inativo.');
+      const { rows: userRows } = await query(
+        `${USER_SELECT} WHERE u.id = $1 AND u.deleted_at IS NULL LIMIT 1`,
+        [payload.sub]
+      );
+      const user = userRows[0];
+      if (!user || !user.ativo || user.bloqueado) throw unauthorized('Usuário inválido ou inativo.');
 
-    await query(`UPDATE refresh_tokens SET revoked = TRUE WHERE id = $1`, [stored.id]);
+      await query(`UPDATE refresh_tokens SET revoked = TRUE WHERE id = $1`, [stored.id]);
 
-    const accessToken = signAccessToken({ id: user.id, email: user.email, nome: user.nome, perfil: user.perfil_nome, perfilId: user.perfil_id });
-    const newRefreshToken = signRefreshToken(user);
-    await query(
-      `INSERT INTO refresh_tokens (usuario_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4)`,
-      [user.id, hashToken(newRefreshToken), req.headers['user-agent'] || null, refreshExpiryDate()]
-    );
-
-    res.json({ accessToken, refreshToken: newRefreshToken });
+      const accessToken = signAccessToken({ id: user.id, email: user.email, nome: user.nome, perfil: user.perfil_nome, perfilId: user.perfil_id });
+      const newRefreshToken = signRefreshToken(user);
+      const expires = refreshExpiryDate(newRefreshToken);
+      await query(
+        `INSERT INTO refresh_tokens (usuario_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4)`,
+        [user.id, hashToken(newRefreshToken), req.headers['user-agent'] || null, expires]
+      );
+      return { accessToken, refreshToken: newRefreshToken, expires };
+    });
+    res.json({ accessToken: tokens.accessToken, ...refreshResponse(req, res, tokens.refreshToken, tokens.expires) });
   })
 );
 
@@ -178,10 +205,11 @@ router.post(
 router.post(
   '/logout',
   asyncHandler(async (req, res) => {
-    const { refreshToken } = req.body;
+    const refreshToken = receiveRefreshToken(req);
     if (refreshToken) {
       await query(`UPDATE refresh_tokens SET revoked = TRUE WHERE token_hash = $1`, [hashToken(refreshToken)]);
     }
+    if (webSession(req)) res.clearCookie(WEB_REFRESH_COOKIE, webCookieOptions);
     res.status(204).send();
   })
 );
@@ -200,7 +228,10 @@ router.get(
   '/me',
   requireAuth,
   asyncHandler(async (req, res) => {
-    if (!req.user.id) return res.json({ usuario: req.user });
+    if (req.user.viaApiToken) {
+      const { nome, apiTokenId } = req.user;
+      return res.json({ usuario: { id: null, nome, viaApiToken: true, apiTokenId } });
+    }
     const { rows } = await query(`${USER_SELECT} WHERE u.id = $1`, [req.user.id]);
     if (!rows[0]) throw unauthorized();
     res.json({

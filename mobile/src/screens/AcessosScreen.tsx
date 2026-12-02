@@ -13,10 +13,11 @@ import { fonts } from '../theme/typography';
 import { radius, spacing, touchTarget } from '../theme/spacing';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { api } from '../api/client';
 import { repository } from '../data/repository';
 import { Empresa, MODULOS, ModulePermission, Perfil, UsuarioAdmin } from '../types/models';
 import { RootStackParamList } from '../navigation/types';
-import { initials } from '../utils/format';
+import { formatDate, initials } from '../utils/format';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -36,7 +37,7 @@ function emptyPermissoes(): Record<string, ModulePermission> {
 export function AcessosScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<'usuarios' | 'perfis'>('usuarios');
+  const [tab, setTab] = useState<'usuarios' | 'perfis' | 'tokens'>('usuarios');
 
   return (
     <View style={styles.screen}>
@@ -50,9 +51,10 @@ export function AcessosScreen() {
       <View style={styles.tabsRow}>
         <Chip label="Usuários" active={tab === 'usuarios'} onPress={() => setTab('usuarios')} />
         <Chip label="Perfis de acesso" active={tab === 'perfis'} onPress={() => setTab('perfis')} />
+        <Chip label="Tokens de API" active={tab === 'tokens'} onPress={() => setTab('tokens')} />
       </View>
 
-      {tab === 'usuarios' ? <UsuariosTab /> : <PerfisTab />}
+      {tab === 'usuarios' ? <UsuariosTab /> : tab === 'perfis' ? <PerfisTab /> : <TokensTab />}
     </View>
   );
 }
@@ -604,3 +606,173 @@ const styles = StyleSheet.create({
   empresaCheckboxItem: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   empresaCheckboxText: { fontFamily: fonts.bodyRegular, fontSize: 13, color: colors.text },
 });
+
+interface ApiTokenItem {
+  id: number;
+  nome: string;
+  tokenPrefix: string;
+  revoked: boolean;
+  ultimoUso?: string | null;
+  createdAt: string;
+}
+
+function TokensTab() {
+  const { showToast } = useToast();
+  const insets = useSafeAreaInsets();
+  const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [nome, setNome] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [createdToken, setCreatedToken] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.get<{ data: ApiTokenItem[] }>('/api-tokens');
+      setTokens(res.data);
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao carregar tokens de API.');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function handleCreate() {
+    if (!nome.trim()) {
+      showToast('Informe o nome do token.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await api.post<{ token: string }>('/api-tokens', { nome: nome.trim() });
+      setCreatedToken(res.token);
+      setShowForm(false);
+      setNome('');
+      load();
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao gerar token.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRevoke(id: number) {
+    try {
+      await api.patch(`/api-tokens/${id}/revoke`);
+      showToast('Token revogado.');
+      load();
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao revogar token.');
+    }
+  }
+
+  async function handleDelete(id: number) {
+    Alert.alert('Excluir token', 'Deseja realmente excluir este token?', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Excluir',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.delete(`/api-tokens/${id}`);
+            showToast('Token excluído.');
+            load();
+          } catch (err: any) {
+            showToast(err?.message || 'Erro ao excluir token.');
+          }
+        },
+      },
+    ]);
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      <FlatList
+        data={tokens}
+        keyExtractor={(item) => String(item.id)}
+        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + 90 }}
+        refreshing={loading}
+        onRefresh={load}
+        ListHeaderComponent={() => (
+          <Text style={styles.helpText}>
+            Tokens de API para autenticação externa e integração de dispositivos móveis.
+          </Text>
+        )}
+        renderItem={({ item }) => (
+          <View style={styles.userRow}>
+            <View style={styles.userTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{item.nome}</Text>
+                <Text style={styles.rowSubtitle}>{item.tokenPrefix}…</Text>
+              </View>
+              <View style={[styles.badge, { backgroundColor: item.revoked ? 'rgba(139,150,162,0.14)' : 'rgba(87,178,94,0.14)' }]}>
+                <Text style={[styles.badgeText, { color: item.revoked ? colors.textMuted : colors.accent }]}>
+                  {item.revoked ? 'Revogado' : 'Ativo'}
+                </Text>
+              </View>
+            </View>
+            <Text style={{ fontFamily: fonts.bodyRegular, fontSize: 11, color: colors.textMuted, marginTop: 4 }}>
+              Criado em: {formatDate(item.createdAt)}
+            </Text>
+            <View style={[styles.actionsRow, { marginTop: spacing.sm }]}>
+              {!item.revoked && (
+                <Pressable style={styles.actionChip} onPress={() => handleRevoke(item.id)}>
+                  <Text style={styles.actionChipText}>Revogar</Text>
+                </Pressable>
+              )}
+              <Pressable style={[styles.actionChip, styles.dangerChip]} onPress={() => handleDelete(item.id)}>
+                <Text style={[styles.actionChipText, { color: colors.danger }]}>Excluir</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+      />
+
+      <Pressable
+        style={[styles.fab, { bottom: insets.bottom + 16 }]}
+        onPress={() => {
+          setNome('');
+          setShowForm(true);
+        }}
+      >
+        <Feather name="plus" size={24} color="#06210b" />
+      </Pressable>
+
+      <BottomSheet visible={showForm} onClose={() => setShowForm(false)} heightPercent={0.5}>
+        <Text style={styles.sheetTitle}>Gerar novo token de API</Text>
+        <FormField
+          label="Nome / Finalidade *"
+          placeholder="Ex.: App Coletor / Automação Python"
+          value={nome}
+          onChangeText={setNome}
+        />
+        <View style={styles.actions}>
+          <Pressable style={styles.cancelBtn} onPress={() => setShowForm(false)}>
+            <Text style={styles.cancelText}>Cancelar</Text>
+          </Pressable>
+          <Pressable style={[styles.saveBtn, saving && { opacity: 0.6 }]} onPress={handleCreate} disabled={saving}>
+            <Text style={styles.saveText}>{saving ? 'Gerando…' : 'Gerar token'}</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
+
+      <BottomSheet visible={!!createdToken} onClose={() => setCreatedToken(null)} heightPercent={0.5}>
+        <Text style={styles.sheetTitle}>Token gerado com sucesso</Text>
+        <Text style={styles.helpText}>
+          Guarde este token em um local seguro. Ele <Text style={{ color: colors.danger }}>não será exibido novamente!</Text>
+        </Text>
+        <FormField label="Chave do Token" value={createdToken || ''} editable={false} multiline style={{ fontFamily: fonts.mono }} />
+        <View style={styles.actions}>
+          <Pressable style={styles.saveBtn} onPress={() => setCreatedToken(null)}>
+            <Text style={styles.saveText}>Concluir</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
+    </View>
+  );
+}

@@ -1,16 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, setTokens, clearTokens, getAccessToken, setUnauthorizedHandler } from '../api/client.js';
+import { api, setTokens, clearTokens, doRefresh, endSession, setUnauthorizedHandler } from '../api/client.js';
+import { useToast } from './ToastContext.jsx';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [usuario, setUsuario] = useState(null);
   const [loading, setLoading] = useState(true);
+  const { toast } = useToast();
 
-  const logout = useCallback(() => {
-    clearTokens();
-    setUsuario(null);
-  }, []);
+  const logout = useCallback(async () => {
+    try {
+      await endSession();
+      setUsuario(null);
+    } catch {
+      toast('Não foi possível encerrar a sessão. Tente novamente.', 'error');
+    }
+  }, [toast]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => setUsuario(null));
@@ -18,11 +24,8 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     async function bootstrap() {
-      if (!getAccessToken()) {
-        setLoading(false);
-        return;
-      }
       try {
+        await doRefresh();
         const data = await api.get('/auth/me');
         setUsuario(data.usuario);
       } catch {

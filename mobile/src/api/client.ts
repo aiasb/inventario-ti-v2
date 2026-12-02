@@ -79,9 +79,21 @@ export async function setTokens(tokens: { accessToken?: string; refreshToken?: s
 }
 
 export async function clearTokens(): Promise<void> {
+  sessionVersion += 1;
   accessToken = null;
   refreshToken = null;
+  try {
+    await refreshPromise;
+  } catch {
+    // A renovação em andamento pertence à sessão encerrada.
+  }
   await Promise.all([SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY), SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY)]);
+}
+
+let sessionVersion = 0;
+
+export function getSessionVersion(): number {
+  return sessionVersion;
 }
 
 export function hasAccessToken(): boolean {
@@ -120,14 +132,16 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 async function doRefresh(): Promise<{ accessToken: string; refreshToken?: string }> {
   if (!refreshToken) throw new Error('sem refresh token');
   if (!refreshPromise) {
+    const version = sessionVersion;
     refreshPromise = fetchWithTimeout(`${apiBaseUrl}/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
     })
       .then(async (res) => {
-        if (!res.ok) throw new Error('refresh falhou');
+        if (!res.ok) throw new ApiClientError(res.status, 'REFRESH_ERROR', 'Não foi possível renovar a sessão.');
         const data = await res.json();
+        if (version !== sessionVersion) throw new Error('Sessão encerrada.');
         await setTokens(data);
         return data;
       })
@@ -147,6 +161,7 @@ interface RequestOptions {
 }
 
 async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+  const version = sessionVersion;
   const { method = 'GET', body, isForm = false, retry = true } = options;
   const headers: Record<string, string> = { ...options.headers };
   if (!isForm) headers['Content-Type'] = 'application/json';
@@ -163,11 +178,17 @@ async function request<T = unknown>(path: string, options: RequestOptions = {}):
     throw new ApiClientError(0, 'NETWORK_ERROR', `Não foi possível conectar ao servidor (${apiBaseUrl}). Verifique o endereço configurado e a rede.`);
   }
 
-  if (res.status === 401 && retry && refreshToken && !path.startsWith('/auth/')) {
+  if (version !== sessionVersion) throw new ApiClientError(401, 'SESSION_CHANGED', 'A sessão foi alterada.');
+  if (res.status === 401 && retry && refreshToken && path !== '/auth/login') {
     try {
       await doRefresh();
+      if (version !== sessionVersion) throw new Error('Sessão encerrada.');
       return request<T>(path, { ...options, retry: false });
-    } catch {
+    } catch (err) {
+      if (version !== sessionVersion) throw new ApiClientError(401, 'SESSION_CHANGED', 'A sessão foi alterada.');
+      if (!(err instanceof ApiClientError) || err.status >= 500) {
+        throw new ApiClientError(0, 'NETWORK_ERROR', 'Não foi possível renovar a sessão agora.');
+      }
       await clearTokens();
       if (onUnauthorized) onUnauthorized();
       throw new ApiClientError(401, 'UNAUTHORIZED', 'Sessão expirada. Faça login novamente.');
@@ -185,6 +206,7 @@ async function request<T = unknown>(path: string, options: RequestOptions = {}):
       data = null;
     }
   }
+  if (version !== sessionVersion) throw new ApiClientError(401, 'SESSION_CHANGED', 'A sessão foi alterada.');
 
   if (!res.ok) {
     const err = data?.error || {};

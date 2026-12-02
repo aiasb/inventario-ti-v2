@@ -1,11 +1,16 @@
+import { idempotentHandler } from '../middleware/idempotency.js';
 import { Router } from 'express';
 import { query } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound, badRequest } from '../utils/errors.js';
 import { parsePagination, buildSort, paginatedResponse } from '../utils/pagination.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requirePermission, requireEmpresa } from '../middleware/auth.js';
+import { resumoMensalManutencoes } from '../utils/manutencoesResumo.js';
 
 const router = Router();
+
+router.get('/resumo-mensal', requireAuth, requireEmpresa('ti'), requirePermission('manutencoes', 'ver'),
+  asyncHandler(async (req, res) => res.json({ data: await resumoMensalManutencoes(false) })));
 
 const BASE_SELECT = `
   SELECT m.id, m.os, m.titulo, m.tipo, m.tecnico, m.custo, m.descricao, m.data, m.status,
@@ -38,6 +43,7 @@ const SORT_COLUMNS = {
 };
 
 async function nextOsNumber() {
+  await query('SELECT pg_advisory_xact_lock(82103, 1)');
   const { rows } = await query(
     `SELECT os FROM manutencoes ORDER BY id DESC LIMIT 1`
   );
@@ -59,6 +65,7 @@ async function nextOsNumber() {
 router.get(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'ver'),
   asyncHandler(async (req, res) => {
     const { status, tipo, equipamentoId, q } = req.query;
@@ -91,7 +98,7 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, m.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));
@@ -101,6 +108,7 @@ router.get(
 router.get(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE m.id = $1 AND m.deleted_at IS NULL`, [req.params.id]);
@@ -122,8 +130,9 @@ router.get(
 router.post(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'criar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { equipamentoId, titulo, tipo, tecnico, custo, descricao, data, status } = req.body;
     if (!equipamentoId || !titulo || !tipo) throw badRequest('Campos obrigatórios: equipamentoId, titulo, tipo.');
 
@@ -141,8 +150,9 @@ router.post(
 router.put(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const existing = await query(`SELECT id FROM manutencoes WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (!existing.rows[0]) throw notFound('Manutenção');
 
@@ -180,8 +190,9 @@ router.put(
 router.patch(
   '/:id/status',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { status } = req.body;
     if (!['Aberta', 'Em andamento', 'Concluida'].includes(status)) throw badRequest('Status inválido.');
     const result = await query(`UPDATE manutencoes SET status = $1 WHERE id = $2 AND deleted_at IS NULL`, [status, req.params.id]);
@@ -194,8 +205,9 @@ router.patch(
 router.delete(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('manutencoes', 'excluir'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const result = await query(`UPDATE manutencoes SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (result.rowCount === 0) throw notFound('Manutenção');
     res.status(204).send();

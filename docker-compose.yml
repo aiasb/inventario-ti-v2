@@ -22,15 +22,17 @@ services:
       dockerfile: api/Dockerfile
     restart: unless-stopped
     environment:
+      ALLOW_DEMO_ACCOUNTS: ${ALLOW_DEMO_ACCOUNTS:-false}
       API_PORT: 3000
       DB_HOST: db
       DB_PORT: 5432
       DB_USER: ${DB_USER:-inventario}
       DB_PASSWORD: ${DB_PASSWORD:-inventario}
       DB_NAME: ${DB_NAME:-inventario_ti}
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_SECRET: ${JWT_SECRET:?Configure JWT_SECRET no ambiente}
       JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
+      WEB_COOKIE_SECURE: ${WEB_COOKIE_SECURE:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
       UPLOADS_DIR: /app/uploads
       PRIVATE_FILES_DIR: /app/private-files

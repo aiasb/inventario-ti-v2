@@ -62,7 +62,7 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `SELECT * FROM termo_modelos ${where} ORDER BY nome ASC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `SELECT * FROM termo_modelos ${where} ORDER BY nome ASC, id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));

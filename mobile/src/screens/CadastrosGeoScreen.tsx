@@ -343,7 +343,7 @@ export function CadastrosGeoScreen() {
 const SEM_AREA = 'Sem área';
 
 function emptyResponsavelForm() {
-  return { matricula: '', nome: '', setor: '', legenda: '', areaNome: SEM_AREA, ativo: true };
+  return { matricula: '', nome: '', areaNome: SEM_AREA, ativo: true };
 }
 
 function ResponsaveisTab() {
@@ -421,8 +421,6 @@ function ResponsaveisTab() {
     setForm({
       matricula: item.matricula || '',
       nome: item.nome,
-      setor: item.setor || '',
-      legenda: item.legenda || '',
       areaNome: areas.find((a) => a.id === item.areaId)?.nome || SEM_AREA,
       ativo: item.ativo,
     });
@@ -440,8 +438,6 @@ function ResponsaveisTab() {
       const body = {
         nome: form.nome.trim(),
         matricula: form.matricula.trim() || null,
-        setor: form.setor.trim() || null,
-        legenda: form.legenda.trim() || null,
         areaId: area?.id || null,
         ativo: form.ativo,
       };
@@ -540,8 +536,6 @@ function ResponsaveisTab() {
         <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           <FormField label="Nome" required value={form.nome} onChangeText={(v) => setForm((f) => ({ ...f, nome: v }))} />
           <FormField label="Matrícula" value={form.matricula} onChangeText={(v) => setForm((f) => ({ ...f, matricula: v }))} />
-          <FormField label="Setor" value={form.setor} onChangeText={(v) => setForm((f) => ({ ...f, setor: v }))} />
-          <FormField label="Legenda" placeholder="Ex.: IN" value={form.legenda} onChangeText={(v) => setForm((f) => ({ ...f, legenda: v }))} />
           <SelectField label="Área" value={form.areaNome} options={areaOptions} onChange={(v) => setForm((f) => ({ ...f, areaNome: v }))} />
           {editingId && (
             <View style={styles.ativoRow}>

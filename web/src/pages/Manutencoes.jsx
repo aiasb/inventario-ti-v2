@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useFetch, useLookup } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { Modal } from '../components/Modal.jsx';
@@ -27,7 +27,7 @@ export function Manutencoes() {
   const [equipSearch, setEquipSearch] = useState('');
   const [confirmMove, setConfirmMove] = useState(null);
 
-  const { data, loading, reload } = useFetch('/manutencoes', { limit: 100, sort: '-data' });
+  const { data, loading, reload } = useFetchAll('/manutencoes', { limit: 100, sort: '-data' });
   const manutencoes = data?.data || [];
 
   const { data: equipData } = useFetch('/equipamentos', { q: equipSearch, limit: 20 }, [equipSearch]);

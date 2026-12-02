@@ -1,3 +1,5 @@
+import { idempotentHandler } from '../middleware/idempotency.js';
+import { sendCsv } from '../utils/csv.js';
 import { Router } from 'express';
 import { query } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -126,11 +128,30 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, r.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 
     res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));
+  })
+);
+
+router.get(
+  '/export/csv',
+  requireAuth,
+  requireEmpresa('geotecnologia'),
+  requirePermission('radios', 'ver'),
+  asyncHandler(async (req, res) => {
+    const { conditions, params } = buildRadiosFilters(req.query);
+    const { rows } = await query(`${BASE_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY r.numero_serie, r.id`, params);
+    sendCsv(res, 'relatorio-radios.csv',
+      ['Nº Série', 'Modelo', 'ID Digital', 'ID Analógico', 'Frota', 'Área', 'Responsável', 'Status', 'Data de aquisição'],
+      rows.map(mapRow).map((r) => [
+        r.numeroSerie, r.modelo, r.idDigital, r.idAnalogico,
+        r.frota ? `${r.frota.numero} - ${r.frota.nome}` : '', r.area?.nome, r.responsavel?.nome,
+        r.status === 'Ativo' ? 'Em Campo' : r.status, formatDateBR(r.dataAquisicao),
+      ])
+    );
   })
 );
 
@@ -234,7 +255,7 @@ router.post(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'criar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     validateRadioBody(req.body);
     const {
       numeroSerie, modelo, frotaId, areaId, responsavelId, status, dataAquisicao, observacoes,
@@ -261,7 +282,7 @@ router.put(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const existing = await query(`SELECT id FROM radios WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (!existing.rows[0]) throw notFound('Rádio');
 
@@ -297,7 +318,7 @@ router.patch(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { ids, status, frotaId } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) throw badRequest('Informe a lista de IDs (ids).');
 
@@ -327,7 +348,7 @@ router.delete(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'excluir'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const result = await query(`UPDATE radios SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [
       req.params.id,
     ]);

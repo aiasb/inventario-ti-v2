@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useLookup } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.jsx';
@@ -47,7 +47,7 @@ export function Ocorrencias() {
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(null);
 
-  const { data, loading, reload } = useFetch('/ocorrencias', { limit: 300, sort: '-data' });
+  const { data, loading, reload } = useFetchAll('/ocorrencias', { limit: 300, sort: '-data' });
   const todas = data?.data || [];
   const radios = useLookup('/radios');
   const transportadoras = useLookup('/transportadoras');

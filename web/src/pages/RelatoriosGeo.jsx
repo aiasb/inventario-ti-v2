@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useLookup } from '../hooks/useApi.js';
 import { api, qs } from '../api/client.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -15,19 +15,6 @@ function vinculoLabel(m) {
   if (m.radio) return m.radio.numeroSerie;
   if (m.frota) return `Frota ${m.frota.numero} · ${m.frota.nome}`;
   return '—';
-}
-
-function downloadCsv(filename, header, rows) {
-  const csv = [header, ...rows]
-    .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';'))
-    .join('\n');
-  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function FiltrosRelatorio({ filtros, onChange, frotas }) {
@@ -87,10 +74,10 @@ export function RelatoriosGeo() {
     frotaId: filtrosRadios.frotaId, id: filtrosRadios.id, numeroSerie: filtrosRadios.serial,
     dataInicio: filtrosRadios.dataInicio, dataFim: filtrosRadios.dataFim,
   };
-  const { data: radiosData, loading: loadingRadios } = useFetch('/radios', { ...radiosParams, limit: 200 });
+  const { data: radiosData, loading: loadingRadios } = useFetchAll('/radios', { ...radiosParams, limit: 200 });
   const radios = radiosData?.data || [];
 
-  const { data: osData, loading: loadingOs } = useFetch(
+  const { data: osData, loading: loadingOs } = useFetchAll(
     '/manutencoes-radios',
     { frotaId: filtrosOs.frotaId, id: filtrosOs.id, serial: filtrosOs.serial, dataInicio: filtrosOs.dataInicio, dataFim: filtrosOs.dataFim, limit: 200 }
   );
@@ -101,33 +88,13 @@ export function RelatoriosGeo() {
     title: 'Relatórios',
   });
 
-  function exportCsvRadios() {
-    if (radios.length === 0) {
-      toast('Nenhum registro para exportar.', 'error');
-      return;
+  async function exportCsv(path, filtros, filename) {
+    try {
+      await api.download(path + qs(filtros), filename);
+      toast('CSV exportado com sucesso.');
+    } catch (err) {
+      toast(err.message, 'error');
     }
-    const header = ['Nº Série', 'Modelo', 'ID Digital', 'ID Analógico', 'Frota', 'Área', 'Responsável', 'Status', 'Data de aquisição'];
-    const rows = radios.map((r) => [
-      r.numeroSerie, r.modelo || '', r.idDigital || '', r.idAnalogico || '',
-      r.frota ? `${r.frota.numero} - ${r.frota.nome}` : '', r.area?.nome || '', r.responsavel?.nome || '',
-      radioStatusLabel(r.status), formatDate(r.dataAquisicao),
-    ]);
-    downloadCsv('relatorio-radios.csv', header, rows);
-    toast('CSV exportado com sucesso.');
-  }
-
-  function exportCsvOs() {
-    if (os.length === 0) {
-      toast('Nenhum registro para exportar.', 'error');
-      return;
-    }
-    const header = ['OS', 'Rádio/Frota', 'Defeito', 'Tipo', 'Técnico', 'Data', 'Status', 'Insumos'];
-    const rows = os.map((m) => [
-      m.os, vinculoLabel(m), m.titulo, m.tipo, m.tecnico || '', formatDate(m.data), m.status,
-      (m.insumos || []).map((i) => i.nome).join('; '),
-    ]);
-    downloadCsv('relatorio-manutencoes-radios.csv', header, rows);
-    toast('CSV exportado com sucesso.');
   }
 
   async function exportPdf(path, filtros, filename) {
@@ -156,7 +123,7 @@ export function RelatoriosGeo() {
           <div className="flex justify-between items-center mb-16" style={{ marginTop: 14 }}>
             <span className="text-muted" style={{ fontSize: 12.5 }}>{radios.length} rádio(s) encontrado(s)</span>
             <div className="flex" style={{ gap: 8 }}>
-              <button className="btn btn-sm" onClick={exportCsvRadios}>
+              <button className="btn btn-sm" onClick={() => exportCsv('/radios/export/csv', radiosParams, 'relatorio-radios.csv')}>
                 <Icon name="download" size={14} /> Exportar CSV
               </button>
               <button className="btn btn-sm btn-primary" disabled={exportingPdf} onClick={() => exportPdf('/radios/export/pdf', radiosParams, 'relatorio-radios.pdf')}>
@@ -208,7 +175,7 @@ export function RelatoriosGeo() {
           <div className="flex justify-between items-center mb-16" style={{ marginTop: 14 }}>
             <span className="text-muted" style={{ fontSize: 12.5 }}>{os.length} ordem(ns) de serviço encontrada(s)</span>
             <div className="flex" style={{ gap: 8 }}>
-              <button className="btn btn-sm" onClick={exportCsvOs}>
+              <button className="btn btn-sm" onClick={() => exportCsv('/manutencoes-radios/export/csv', filtrosOs, 'relatorio-manutencoes-radios.csv')}>
                 <Icon name="download" size={14} /> Exportar CSV
               </button>
               <button className="btn btn-sm btn-primary" disabled={exportingPdf} onClick={() => exportPdf('/manutencoes-radios/export/pdf', filtrosOs, 'relatorio-manutencoes-radios.pdf')}>

@@ -37,6 +37,7 @@ function emptyState() {
     imei: '',
     responsavelNome: SEM_RESPONSAVEL,
     setorNome: '',
+    fornecedorNome: 'Nenhum',
     dataAquisicao: '',
     dataGarantia: '',
     observacoes: '',
@@ -47,7 +48,7 @@ const DATE_RE = /^\d{2}-\d{2}-\d{4}$/;
 
 export function EquipamentoSheet() {
   const { equipamentoSheetVisible, editingEquipamento, closeEquipamentoSheet } = useSheet();
-  const { criarEquipamento, editarEquipamento, tiposEquipamento, setores, responsaveis } = useAppData();
+  const { criarEquipamento, editarEquipamento, tiposEquipamento, setores, responsaveis, fornecedores } = useAppData();
   const { showToast } = useToast();
   const navigation = useNavigation<Nav>();
 
@@ -66,6 +67,7 @@ export function EquipamentoSheet() {
         imei: editing.imei || '',
         responsavelNome: editing.responsavel?.nome || SEM_RESPONSAVEL,
         setorNome: editing.setor?.nome || setores[0]?.nome || '',
+        fornecedorNome: editing.fornecedor?.nome || 'Nenhum',
         dataAquisicao: toDateInput(editing.dataAquisicao),
         dataGarantia: toDateInput(editing.dataGarantia),
         observacoes: editing.observacoes || '',
@@ -75,6 +77,7 @@ export function EquipamentoSheet() {
         ...emptyState(),
         tipoNome: tiposEquipamento[0]?.nome || '',
         setorNome: setores[0]?.nome || '',
+        fornecedorNome: 'Nenhum',
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,6 +86,7 @@ export function EquipamentoSheet() {
   const tipoOptions = tiposEquipamento.map((t) => t.nome);
   const setorOptions = setores.map((s) => s.nome);
   const responsavelOptions = [SEM_RESPONSAVEL, ...responsaveis.map((r) => r.nome)];
+  const fornecedorOptions = ['Nenhum', ...fornecedores.map((f) => f.nome)];
 
   const selectedTipo = tiposEquipamento.find((t) => t.nome === form.tipoNome) || editing?.tipo;
   const needsHostname = selectedTipo?.nome === 'Notebook' || selectedTipo?.nome === 'Desktop';
@@ -114,6 +118,7 @@ export function EquipamentoSheet() {
 
     const responsavel = responsaveis.find((r) => r.nome === form.responsavelNome);
     const setor = setores.find((s) => s.nome === form.setorNome);
+    const fornecedor = fornecedores.find((f) => f.nome === form.fornecedorNome);
     const tipoId = selectedTipo!.id;
 
     setSaving(true);
@@ -126,6 +131,7 @@ export function EquipamentoSheet() {
         imei: needsImei ? form.imei.replace(/\D/g, '') : null,
         responsavelId: responsavel?.id || null,
         setorId: setor?.id || null,
+        fornecedorId: fornecedor?.id || null,
         status: (responsavel ? 'Ativo' : 'Estoque') as 'Ativo' | 'Estoque',
         dataAquisicao: form.dataAquisicao ? toISODate(form.dataAquisicao) : null,
         dataGarantia: form.dataGarantia ? toISODate(form.dataGarantia) : null,
@@ -201,6 +207,7 @@ export function EquipamentoSheet() {
         />
 
         <SelectField label="Setor" value={form.setorNome} options={setorOptions} onChange={(v) => set('setorNome', v)} />
+        <SelectField label="Fornecedor" value={form.fornecedorNome} options={fornecedorOptions} onChange={(v) => set('fornecedorNome', v)} />
 
         <View style={styles.row2}>
           <View style={styles.col}>

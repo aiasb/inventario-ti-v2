@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { query } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound, badRequest } from '../utils/errors.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { EMPRESA_POR_MODULO_TOKEN, requireAuth, requirePermission } from '../middleware/auth.js';
 import { generateApiToken } from '../utils/jwt.js';
 
 const router = Router();
@@ -16,6 +16,9 @@ function mapRow(r) {
     ultimoUso: r.ultimo_uso,
     criadoPor: r.criado_por,
     createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    empresas: r.empresas,
+    permissoes: r.permissoes,
   };
 }
 
@@ -54,12 +57,28 @@ router.post(
   requireAuth,
   requirePermission('configuracoes', 'criar'),
   asyncHandler(async (req, res) => {
-    const { nome } = req.body;
+    const { nome, empresas = ['ti'], permissoes = { inventario: ['ver'] }, validadeDias = 30 } = req.body;
     if (!nome) throw badRequest('Informe um nome/descrição para o token.');
+    if (!Array.isArray(empresas) || !empresas.length || empresas.some((empresa) => !['ti', 'geotecnologia'].includes(empresa))) {
+      throw badRequest('Informe empresas válidas para o token.');
+    }
+    const modulos = await query('SELECT * FROM perfil_permissoes WHERE perfil_id = $1', [req.user.perfilId]);
+    const permitidos = new Map(modulos.rows.map((row) => [row.modulo, row]));
+    if (!permissoes || typeof permissoes !== 'object' || Array.isArray(permissoes) ||
+        !Object.keys(permissoes).length || Object.entries(permissoes).some(([modulo, acoes]) =>
+          !empresas.includes(EMPRESA_POR_MODULO_TOKEN[modulo]) || !Array.isArray(acoes) || !acoes.length ||
+          acoes.some((acao) => !['ver', 'criar', 'editar', 'excluir'].includes(acao) ||
+            !permitidos.get(modulo)?.['pode_' + acao]))) {
+      throw badRequest('Informe módulos e ações válidos para o token.');
+    }
+    if (!Number.isInteger(validadeDias) || validadeDias < 1 || validadeDias > 365) {
+      throw badRequest('A validade deve estar entre 1 e 365 dias.');
+    }
     const { raw, prefix, hash } = generateApiToken();
     const { rows } = await query(
-      `INSERT INTO api_tokens (nome, token_prefix, token_hash, criado_por) VALUES ($1,$2,$3,$4) RETURNING *`,
-      [nome, prefix, hash, req.user.id || null]
+      `INSERT INTO api_tokens (nome, token_prefix, token_hash, criado_por, empresas, permissoes, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,now() + $7::int * interval '1 day') RETURNING *`,
+      [nome, prefix, hash, req.user.id, empresas, JSON.stringify(permissoes), validadeDias]
     );
     res.status(201).json({ ...mapRow(rows[0]), token: raw });
   })

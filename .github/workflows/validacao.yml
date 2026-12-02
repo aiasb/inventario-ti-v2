@@ -1,0 +1,21 @@
+name: Validação
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    env:
+      ALLOW_DEMO_ACCOUNTS: 'true'
+      TEST_API_URL: http://localhost:8080/api/v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix mobile
+      - run: node mobile/node_modules/typescript/bin/tsc -p mobile --noEmit
+      - run: node --test mobile/test/offline.test.cjs
+      - name: Construir e iniciar ambiente isolado
+        run: JWT_SECRET="$(openssl rand -hex 32)" docker compose up -d --build --wait
+      - run: node --test api/test/offline.integration.mjs

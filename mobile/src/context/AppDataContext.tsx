@@ -1,3 +1,4 @@
+import { generateUuid } from '../offline/uuid';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClientError } from '../api/client';
 import {
@@ -14,6 +15,7 @@ import {
   AreaGeo,
   Atividade,
   Equipamento,
+  Fornecedor,
   Frota,
   Insumo,
   ManutencaoRadio,
@@ -29,8 +31,8 @@ import {
 } from '../types/models';
 import { warrantyInfo, WarrantyInfo } from '../utils/format';
 import { notifyGarantiasVencendo, notifyNovasOsRadios } from '../utils/notifications';
-import { loadSnapshot, saveSnapshot } from '../offline/cache';
-import { enqueue, init as initSyncEngine, onProgress, cancelPendingCreate } from '../offline/syncEngine';
+import { type AppDataSnapshot, loadSnapshot, offlineScope, saveSnapshot } from '../offline/cache';
+import { enqueue, onProgress, cancelPendingCreate } from '../offline/syncEngine';
 import { useAuth } from './AuthContext';
 import { usePreferences } from './PreferencesContext';
 import { useToast } from './ToastContext';
@@ -46,6 +48,7 @@ interface AppDataContextValue {
   manutencoes: Manutencao[];
   responsaveis: Responsavel[];
   setores: Setor[];
+  fornecedores: Fornecedor[];
   tiposEquipamento: TipoEquipamento[];
   termos: Termo[];
   termoModelos: TermoModelo[];
@@ -120,7 +123,10 @@ function nextTempId(): number {
 }
 
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
-  const { usuario } = useAuth();
+  const { usuario, serverUrl } = useAuth();
+  const scope = usuario ? offlineScope(serverUrl, usuario.id) : null;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const { preferences } = usePreferences();
   const { showToast } = useToast();
   const [ready, setReady] = useState(false);
@@ -128,6 +134,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const [manutencoes, setManutencoes] = useState<Manutencao[]>([]);
   const [responsaveis, setResponsaveis] = useState<Responsavel[]>([]);
   const [setores, setSetores] = useState<Setor[]>([]);
+  const [fornecedores, setFornecedores] = useState<Fornecedor[]>([]);
   const [tiposEquipamento, setTiposEquipamento] = useState<TipoEquipamento[]>([]);
   const [termos, setTermos] = useState<Termo[]>([]);
   const [termoModelos, setTermoModelos] = useState<TermoModelo[]>([]);
@@ -137,15 +144,20 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const [responsaveisGeo, setResponsaveisGeo] = useState<ResponsavelGeo[]>([]);
   const [manutencoesRadios, setManutencoesRadios] = useState<ManutencaoRadio[]>([]);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
+  const snapshotRef = useRef<AppDataSnapshot | null>(null);
+  const refreshVersion = useRef(0);
   const hadUserRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    if (!scope) return;
     try {
-      const [eq, mn, resp, set, tipos, term, termMod, rad, frt, areaG, respG, mnRad, ins] = await Promise.all([
+      const version = ++refreshVersion.current;
+      const results = await Promise.allSettled([
         repository.listEquipamentos(),
         repository.listManutencoes(),
         repository.listResponsaveis(),
         repository.listSetores(),
+        repository.listFornecedores(),
         repository.listTiposEquipamento(),
         repository.listTermos(),
         repository.listTermoModelos(),
@@ -155,25 +167,52 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         repository.listResponsaveisGeo(),
         repository.listManutencoesRadios(),
         repository.listInsumos(),
-      ]);
-      setEquipamentos(eq);
-      setManutencoes(mn);
-      setResponsaveis(resp);
-      setSetores(set);
-      setTiposEquipamento(tipos);
-      setTermos(term);
-      setTermoModelos(termMod);
-      setRadios(rad);
-      setFrotas(frt);
-      setAreasGeo(areaG);
-      setResponsaveisGeo(respG);
-      setManutencoesRadios(mnRad);
-      setInsumos(ins);
-      await saveSnapshot({
-        equipamentos: eq, manutencoes: mn, responsaveis: resp, setores: set, tiposEquipamento: tipos,
-        termos: term, termoModelos: termMod, radios: rad, frotas: frt, areasGeo: areaG,
-        responsaveisGeo: respG, manutencoesRadios: mnRad, insumos: ins,
-      });
+      ] as const);
+      if (scopeRef.current !== scope || refreshVersion.current !== version) return;
+      const failed = results.filter((result) => result.status === 'rejected');
+      const denied = (reason: unknown) => reason instanceof ApiClientError && [401, 403].includes(reason.status);
+      if (failed.length === results.length && !failed.some((result) => denied(result.reason))) {
+        throw failed[0].reason;
+      }
+      const previous = snapshotRef.current;
+      const value = <T,>(result: PromiseSettledResult<T[]>, fallback?: T[]): T[] =>
+        result.status === 'fulfilled' ? result.value :
+          denied(result.reason) ? [] : fallback ?? [];
+      const snapshot = {
+        equipamentos: value(results[0], previous?.equipamentos),
+        manutencoes: value(results[1], previous?.manutencoes),
+        responsaveis: value(results[2], previous?.responsaveis),
+        setores: value(results[3], previous?.setores),
+        fornecedores: value(results[4], previous?.fornecedores),
+        tiposEquipamento: value(results[5], previous?.tiposEquipamento),
+        termos: value(results[6], previous?.termos),
+        termoModelos: value(results[7], previous?.termoModelos),
+        radios: value(results[8], previous?.radios),
+        frotas: value(results[9], previous?.frotas),
+        areasGeo: value(results[10], previous?.areasGeo),
+        responsaveisGeo: value(results[11], previous?.responsaveisGeo),
+        manutencoesRadios: value(results[12], previous?.manutencoesRadios),
+        insumos: value(results[13], previous?.insumos),
+      };
+      snapshotRef.current = { ...snapshot, savedAt: new Date().toISOString() };
+      setEquipamentos(snapshot.equipamentos);
+      setManutencoes(snapshot.manutencoes);
+      setResponsaveis(snapshot.responsaveis);
+      setSetores(snapshot.setores);
+      setFornecedores(snapshot.fornecedores);
+      setTiposEquipamento(snapshot.tiposEquipamento);
+      setTermos(snapshot.termos);
+      setTermoModelos(snapshot.termoModelos);
+      setRadios(snapshot.radios);
+      setFrotas(snapshot.frotas);
+      setAreasGeo(snapshot.areasGeo);
+      setResponsaveisGeo(snapshot.responsaveisGeo);
+      setManutencoesRadios(snapshot.manutencoesRadios);
+      setInsumos(snapshot.insumos);
+      await saveSnapshot(scope, snapshot);
+      if (failed.some((result) => !(result.reason instanceof ApiClientError && result.reason.status === 403))) {
+        showToast('Alguns dados n?o puderam ser atualizados.');
+      }
     } catch (err) {
       if (isNetworkError(err)) {
         showToast('Sem conexão — mostrando os últimos dados salvos.');
@@ -181,18 +220,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       }
       throw err;
     }
-  }, [showToast]);
+  }, [scope, showToast]);
 
-  // A fila de sincronização offline sobrevive a reinícios do app e a
-  // trocas de sessão — inicializa uma vez e busca dados novos do servidor
-  // sempre que ela conseguir enviar algo pendente.
+  // Atualiza a sessão atual quando a fila conclui operações.
   useEffect(() => {
-    void initSyncEngine();
-    return onProgress(() => void refresh());
-  }, [refresh]);
+    return onProgress(() => void refresh().catch(() => showToast('Falha ao atualizar os dados sincronizados.')));
+  }, [refresh, showToast]);
 
   useEffect(() => {
-    if (!usuario) {
+    if (!scope) {
+      snapshotRef.current = null;
       setReady(false);
       if (hadUserRef.current) {
         // Logout de verdade — limpa para não misturar dados de sessões diferentes.
@@ -200,6 +237,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         setManutencoes([]);
         setResponsaveis([]);
         setSetores([]);
+        setFornecedores([]);
         setTiposEquipamento([]);
         setTermos([]);
         setTermoModelos([]);
@@ -215,12 +253,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     hadUserRef.current = true;
     (async () => {
       setReady(false);
-      const snap = await loadSnapshot();
+      const snap = await loadSnapshot(scope);
+      if (scopeRef.current !== scope) return;
+      snapshotRef.current = snap;
       if (snap) {
         setEquipamentos(snap.equipamentos);
         setManutencoes(snap.manutencoes);
         setResponsaveis(snap.responsaveis);
         setSetores(snap.setores);
+        if (snap.fornecedores) setFornecedores(snap.fornecedores);
         setTiposEquipamento(snap.tiposEquipamento);
         setTermos(snap.termos);
         setTermoModelos(snap.termoModelos);
@@ -232,31 +273,39 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         setInsumos(snap.insumos);
         setReady(true);
       }
-      await refresh();
-      setReady(true);
+      try {
+        await refresh();
+      } catch {
+        if (scopeRef.current === scope) showToast('Falha ao atualizar os dados.');
+      } finally {
+        if (scopeRef.current === scope) setReady(true);
+      }
     })();
-  }, [usuario, refresh]);
+  }, [scope, refresh, showToast]);
 
-  function resolveEquipamentoRefs(input: { tipoId: number; setorId?: number | null; responsavelId?: number | null }) {
+  function resolveEquipamentoRefs(input: { tipoId: number; setorId?: number | null; responsavelId?: number | null; fornecedorId?: number | null }) {
     const tipo =
       tiposEquipamento.find((t) => t.id === input.tipoId) ??
       ({ id: input.tipoId, nome: '—', prefixoHostname: null, ativo: true } as TipoEquipamento);
     const setor = input.setorId ? setores.find((s) => s.id === input.setorId) ?? null : null;
     const responsavelFull = input.responsavelId ? responsaveis.find((r) => r.id === input.responsavelId) : undefined;
     const responsavel = responsavelFull ? { id: responsavelFull.id, nome: responsavelFull.nome } : null;
-    return { tipo, setor, responsavel };
+    const fornecedorFull = input.fornecedorId ? fornecedores.find((f) => f.id === input.fornecedorId) : undefined;
+    const fornecedor = fornecedorFull ?? null;
+    return { tipo, setor, responsavel, fornecedor };
   }
 
   const criarEquipamento = useCallback(
     async (input: NovoEquipamentoInput) => {
+      const operationId = generateUuid();
       try {
-        const created = await repository.createEquipamento(input);
+        const created = await repository.createEquipamento(input, operationId);
         await refresh();
         return created;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
         const tempId = nextTempId();
-        const { tipo, setor, responsavel } = resolveEquipamentoRefs(input);
+        const { tipo, setor, responsavel, fornecedor } = resolveEquipamentoRefs(input);
         const now = new Date().toISOString();
         const optimistic: Equipamento = {
           id: tempId,
@@ -266,7 +315,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           hostname: input.hostname ? input.hostname.trim().toUpperCase() : null,
           imei: input.imei ? input.imei.trim() : null,
           setor,
-          fornecedor: null,
+          fornecedor,
           responsavel,
           status: input.status,
           dataAquisicao: input.dataAquisicao || null,
@@ -277,20 +326,21 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           updatedAt: now,
           pendingSync: true,
         };
+        await enqueue({ kind: 'criarEquipamento', tempId, input }, operationId);
         setEquipamentos((prev) => [optimistic, ...prev]);
-        enqueue({ kind: 'criarEquipamento', tempId, input });
         showToast('Sem conexão — o equipamento será enviado automaticamente quando a rede voltar.');
         return optimistic;
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [refresh, showToast, tiposEquipamento, setores, responsaveis]
+    [refresh, showToast, tiposEquipamento, setores, responsaveis, fornecedores]
   );
 
   const editarEquipamento = useCallback(
     async (id: number, input: EditarEquipamentoInput) => {
+      const operationId = generateUuid();
       try {
-        const updated = await repository.updateEquipamento(id, input);
+        const updated = await repository.updateEquipamento(id, input, operationId);
         await refresh();
         return updated;
       } catch (err) {
@@ -314,8 +364,8 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           updatedAt: new Date().toISOString(),
           pendingSync: true,
         };
+        await enqueue({ kind: 'editarEquipamento', equipamentoId: id, input }, operationId);
         setEquipamentos((prev) => prev.map((e) => (e.id === id ? optimistic : e)));
-        enqueue({ kind: 'editarEquipamento', equipamentoId: id, input });
         showToast('Sem conexão — a edição será enviada automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -333,13 +383,14 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         setEquipamentos((prev) => prev.filter((e) => e.id !== id));
         return;
       }
+      const operationId = generateUuid();
       try {
-        await repository.deleteEquipamento(id);
+        await repository.deleteEquipamento(id, operationId);
         await refresh();
       } catch (err) {
         if (!isNetworkError(err)) throw err;
+        await enqueue({ kind: 'excluirEquipamento', equipamentoId: id }, operationId);
         setEquipamentos((prev) => prev.filter((e) => e.id !== id));
-        enqueue({ kind: 'excluirEquipamento', equipamentoId: id });
         showToast('Sem conexão — a exclusão será enviada automaticamente quando a rede voltar.');
       }
     },
@@ -348,8 +399,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const abrirOs = useCallback(
     async (input: NovaManutencaoInput) => {
+      const operationId = generateUuid();
       try {
-        const created = await repository.createManutencao(input);
+        const created = await repository.createManutencao(input, operationId);
         await refresh();
         return created;
       } catch (err) {
@@ -366,16 +418,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           titulo: input.titulo.trim(),
           tipo: input.tipo,
           tecnico: input.tecnico?.trim() || null,
-          custo: null,
-          descricao: null,
-          data: now,
+          custo: input.custo ?? null,
+          descricao: input.descricao?.trim() || null,
+          data: input.data || now,
           status: 'Aberta',
           createdAt: now,
           updatedAt: now,
           pendingSync: true,
         };
+        await enqueue({ kind: 'abrirOs', tempId, input }, operationId);
         setManutencoes((prev) => [optimistic, ...prev]);
-        enqueue({ kind: 'abrirOs', tempId, input });
         showToast('Sem conexão — a OS será enviada automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -386,14 +438,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const criarTermo = useCallback(
     async (input: NovoTermoInput) => {
+      const operationId = generateUuid();
       try {
-        const created = await repository.createTermo(input);
+        const created = await repository.createTermo(input, operationId);
         await refresh();
         return created;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
         const tempId = nextTempId();
-        const equipamento = equipamentos.find((e) => e.id === input.equipamentoId);
+        const eqIds = input.equipamentoIds?.length ? input.equipamentoIds : input.equipamentoId ? [input.equipamentoId] : [];
+        const eqList = equipamentos.filter((e) => eqIds.includes(e.id));
         const responsavel = input.responsavelId ? responsaveis.find((r) => r.id === input.responsavelId) : undefined;
         const modelo = input.modeloId ? termoModelos.find((m) => m.id === input.modeloId) : undefined;
         const now = new Date().toISOString();
@@ -412,15 +466,20 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           responsavel: responsavel
             ? { id: responsavel.id, nome: responsavel.nome, cpf: responsavel.cpf, matricula: responsavel.matricula, setor: null }
             : null,
-          equipamentos: equipamento
-            ? [{ id: equipamento.id, serial: equipamento.serial, modelo: equipamento.modelo, hostname: equipamento.hostname, imei: equipamento.imei, tipo: equipamento.tipo.nome }]
-            : [],
+          equipamentos: eqList.map((e) => ({
+            id: e.id,
+            serial: e.serial,
+            modelo: e.modelo,
+            hostname: e.hostname,
+            imei: e.imei,
+            tipo: e.tipo.nome,
+          })),
           createdAt: now,
           updatedAt: now,
           pendingSync: true,
         };
+        await enqueue({ kind: 'criarTermo', tempId, input }, operationId);
         setTermos((prev) => [optimistic, ...prev]);
-        enqueue({ kind: 'criarTermo', tempId, input });
         showToast('Sem conexão — o termo será enviado automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -435,15 +494,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         showToast('Aguarde a sincronização deste termo antes de alterar a assinatura.');
         return termos.find((t) => t.id === id)!;
       }
+      const operationId = generateUuid();
       try {
-        const updated = await repository.setTermoAssinatura(id, assinado);
+        const updated = await repository.setTermoAssinatura(id, assinado, operationId);
         await refresh();
         return updated;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
         const now = new Date().toISOString();
+        await enqueue({ kind: 'alternarAssinaturaTermo', termoId: id, assinado }, operationId);
         setTermos((prev) => prev.map((t) => (t.id === id ? { ...t, assinado, dataAssinatura: assinado ? now : null, pendingSync: true } : t)));
-        enqueue({ kind: 'alternarAssinaturaTermo', termoId: id, assinado });
         showToast('Sem conexão — a alteração será enviada automaticamente quando a rede voltar.');
         return termos.find((t) => t.id === id)!;
       }
@@ -457,15 +517,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         showToast('Aguarde a sincronização deste termo antes de alterar a devolução.');
         return termos.find((t) => t.id === id)!;
       }
+      const operationId = generateUuid();
       try {
-        const updated = await repository.setTermoDevolucao(id, devolvido);
+        const updated = await repository.setTermoDevolucao(id, devolvido, operationId);
         await refresh();
         return updated;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
         const now = new Date().toISOString();
+        await enqueue({ kind: 'alternarDevolucaoTermo', termoId: id, devolvido }, operationId);
         setTermos((prev) => prev.map((t) => (t.id === id ? { ...t, devolvido, dataDevolucao: devolvido ? now : null, pendingSync: true } : t)));
-        enqueue({ kind: 'alternarDevolucaoTermo', termoId: id, devolvido });
         showToast('Sem conexão — a alteração será enviada automaticamente quando a rede voltar.');
         return termos.find((t) => t.id === id)!;
       }
@@ -482,13 +543,14 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         setTermos((prev) => prev.filter((t) => t.id !== id));
         return;
       }
+      const operationId = generateUuid();
       try {
-        await repository.deleteTermo(id);
+        await repository.deleteTermo(id, operationId);
         await refresh();
       } catch (err) {
         if (!isNetworkError(err)) throw err;
+        await enqueue({ kind: 'excluirTermo', termoId: id }, operationId);
         setTermos((prev) => prev.filter((t) => t.id !== id));
-        enqueue({ kind: 'excluirTermo', termoId: id });
         showToast('Sem conexão — a exclusão será enviada automaticamente quando a rede voltar.');
       }
     },
@@ -505,8 +567,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const criarRadio = useCallback(
     async (input: NovoRadioInput) => {
+      const operationId = generateUuid();
       try {
-        const created = await repository.createRadio(input);
+        const created = await repository.createRadio(input, operationId);
         await refresh();
         return created;
       } catch (err) {
@@ -533,8 +596,8 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           updatedAt: now,
           pendingSync: true,
         };
+        await enqueue({ kind: 'criarRadio', tempId, input }, operationId);
         setRadios((prev) => [optimistic, ...prev]);
-        enqueue({ kind: 'criarRadio', tempId, input });
         showToast('Sem conexão — o rádio será enviado automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -545,8 +608,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const editarRadio = useCallback(
     async (id: number, input: EditarRadioInput) => {
+      const operationId = generateUuid();
       try {
-        const updated = await repository.updateRadio(id, input);
+        const updated = await repository.updateRadio(id, input, operationId);
         await refresh();
         return updated;
       } catch (err) {
@@ -572,8 +636,8 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           updatedAt: new Date().toISOString(),
           pendingSync: true,
         };
+        await enqueue({ kind: 'editarRadio', radioId: id, input }, operationId);
         setRadios((prev) => prev.map((r) => (r.id === id ? optimistic : r)));
-        enqueue({ kind: 'editarRadio', radioId: id, input });
         showToast('Sem conexão — a edição será enviada automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -591,13 +655,14 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         setRadios((prev) => prev.filter((r) => r.id !== id));
         return;
       }
+      const operationId = generateUuid();
       try {
-        await repository.deleteRadio(id);
+        await repository.deleteRadio(id, operationId);
         await refresh();
       } catch (err) {
         if (!isNetworkError(err)) throw err;
+        await enqueue({ kind: 'excluirRadio', radioId: id }, operationId);
         setRadios((prev) => prev.filter((r) => r.id !== id));
-        enqueue({ kind: 'excluirRadio', radioId: id });
         showToast('Sem conexão — a exclusão será enviada automaticamente quando a rede voltar.');
       }
     },
@@ -606,8 +671,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const abrirOsRadio = useCallback(
     async (input: NovaManutencaoRadioInput) => {
+      const operationId = generateUuid();
       try {
-        const created = await repository.createManutencaoRadio(input);
+        const created = await repository.createManutencaoRadio(input, operationId);
         await refresh();
         return created;
       } catch (err) {
@@ -633,8 +699,8 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           updatedAt: now,
           pendingSync: true,
         };
+        await enqueue({ kind: 'abrirOsRadio', tempId, input }, operationId);
         setManutencoesRadios((prev) => [optimistic, ...prev]);
-        enqueue({ kind: 'abrirOsRadio', tempId, input });
         showToast('Sem conexão — a OS será enviada automaticamente quando a rede voltar.');
         return optimistic;
       }
@@ -649,14 +715,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         showToast('Aguarde a sincronização desta OS antes de alterar o status.');
         return manutencoes.find((m) => m.id === id)!;
       }
+      const operationId = generateUuid();
       try {
-        const updated = await repository.updateManutencaoStatus(id, status);
+        const updated = await repository.updateManutencaoStatus(id, status, operationId);
         await refresh();
         return updated;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
+        await enqueue({ kind: 'alterarStatusOs', manutencaoId: id, status }, operationId);
         setManutencoes((prev) => prev.map((m) => (m.id === id ? { ...m, status, pendingSync: true } : m)));
-        enqueue({ kind: 'alterarStatusOs', manutencaoId: id, status });
         showToast('Sem conexão — a alteração será enviada automaticamente quando a rede voltar.');
         return manutencoes.find((m) => m.id === id)!;
       }
@@ -670,14 +737,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         showToast('Aguarde a sincronização desta OS antes de alterar o status.');
         return manutencoesRadios.find((m) => m.id === id)!;
       }
+      const operationId = generateUuid();
       try {
-        const updated = await repository.updateManutencaoRadioStatus(id, status, insumoIds);
+        const updated = await repository.updateManutencaoRadioStatus(id, status, insumoIds, operationId);
         await refresh();
         return updated;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
+        await enqueue({ kind: 'alterarStatusOsRadio', manutencaoRadioId: id, status, insumoIds }, operationId);
         setManutencoesRadios((prev) => prev.map((m) => (m.id === id ? { ...m, status, pendingSync: true } : m)));
-        enqueue({ kind: 'alterarStatusOsRadio', manutencaoRadioId: id, status, insumoIds });
         showToast('Sem conexão — a alteração será enviada automaticamente quando a rede voltar.');
         return manutencoesRadios.find((m) => m.id === id)!;
       }
@@ -741,6 +809,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       manutencoes,
       responsaveis,
       setores,
+      fornecedores,
       tiposEquipamento,
       termos,
       termoModelos,
@@ -778,6 +847,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       manutencoes,
       responsaveis,
       setores,
+      fornecedores,
       tiposEquipamento,
       termos,
       termoModelos,

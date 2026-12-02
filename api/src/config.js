@@ -1,5 +1,10 @@
 import 'dotenv/config';
 
+const jwtSecret = process.env.JWT_SECRET?.trim();
+if (!jwtSecret || jwtSecret.length < 32 || jwtSecret === 'change-me-in-production') {
+  throw new Error('Configure JWT_SECRET com pelo menos 32 caracteres.');
+}
+
 export const config = {
   port: parseInt(process.env.API_PORT || '3000', 10),
   db: {
@@ -10,7 +15,7 @@ export const config = {
     database: process.env.DB_NAME || 'inventario_ti',
   },
   jwt: {
-    secret: process.env.JWT_SECRET || 'change-me-in-production',
+    secret: jwtSecret,
     accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   },

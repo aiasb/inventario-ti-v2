@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, qs } from '../api/client.js';
 
-export function useFetch(path, params, deps = []) {
+export function useFetch(path, params, deps = [], allPages = false) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -13,8 +13,17 @@ export function useFetch(path, params, deps = []) {
     let active = true;
     setLoading(true);
     setError(null);
-    api
-      .get(`${path}${qs(params)}`)
+    async function fetchData() {
+      const first = await api.get(`${path}${qs(params)}`);
+      if (!allPages || !first?.meta?.totalPages) return first;
+      const data = [...first.data];
+      for (let page = 2; active && page <= first.meta.totalPages; page += 1) {
+        const next = await api.get(`${path}${qs({ ...params, page })}`);
+        data.push(...next.data);
+      }
+      return { ...first, data };
+    }
+    fetchData()
       .then((res) => {
         if (active) setData(res);
       })
@@ -28,12 +37,16 @@ export function useFetch(path, params, deps = []) {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, JSON.stringify(params), reloadKey, ...deps]);
+  }, [path, JSON.stringify(params), reloadKey, allPages, ...deps]);
 
   return { data, loading, error, reload };
 }
 
+export function useFetchAll(path, params, deps) {
+  return useFetch(path, params, deps, true);
+}
+
 export function useLookup(path) {
-  const { data } = useFetch(path, { limit: 200 });
+  const { data } = useFetchAll(path, { limit: 200 });
   return data?.data || [];
 }

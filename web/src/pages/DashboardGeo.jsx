@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch } from '../hooks/useApi.js';
+import { useFetch, useFetchAll } from '../hooks/useApi.js';
 import { Sparkline } from '../components/Sparkline.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { ColumnChart } from '../components/ColumnChart.jsx';
@@ -80,12 +80,12 @@ export function DashboardGeo() {
   usePageHeader({ breadcrumb: 'Geotecnologia / Dashboard', title: 'Dashboard' });
   const [tab, setTab] = useState('Visão geral');
 
-  const { data: radioData, loading } = useFetch('/radios', { limit: 500 });
-  const { data: manutData } = useFetch('/manutencoes-radios', { limit: 300, sort: '-data' });
+  const { data: radioData, loading } = useFetchAll('/radios', { limit: 500 });
+  const { data: manutData } = useFetch('/manutencoes-radios', { limit: 8, sort: '-data' });
+  const { data: manutResumo } = useFetch('/manutencoes-radios/resumo-mensal');
 
   const radios = radioData?.data || [];
-  const manutencoes = manutData?.data || [];
-  const ultimasOs = useMemo(() => manutencoes.slice(0, 8), [manutencoes]);
+  const ultimasOs = manutData?.data || [];
 
   const kpis = useMemo(() => {
     const total = radios.length;
@@ -99,22 +99,10 @@ export function DashboardGeo() {
   const porArea = useMemo(() => groupCount(radios, (r) => r.area?.nome), [radios]);
   const porStatus = useMemo(() => groupCount(radios, (r) => radioStatusLabel(r.status)), [radios]);
 
-  const manutencoesPorMes = useMemo(() => {
-    const now = new Date();
-    const buckets = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      buckets.push({ label: MONTH_LABELS[d.getMonth()], key: monthKey(d), corretiva: 0, preventiva: 0 });
-    }
-    for (const m of manutencoes) {
-      if (!m.data) continue;
-      const bucket = buckets.find((b) => b.key === monthKey(new Date(m.data)));
-      if (!bucket) continue;
-      if (m.tipo === 'Corretiva') bucket.corretiva += 1;
-      else bucket.preventiva += 1;
-    }
-    return buckets;
-  }, [manutencoes]);
+  const manutencoesPorMes = (manutResumo?.data ?? []).map(({ mes, ...counts }) => ({
+    label: MONTH_LABELS[Number(mes.slice(5)) - 1], ...counts,
+  }));
+  const sparkManut = manutencoesPorMes.map(({ corretiva, preventiva }) => corretiva + preventiva);
 
   const comparacaoMensal = useMemo(() => {
     const now = new Date();
@@ -134,18 +122,17 @@ export function DashboardGeo() {
         anterior: contarNoMes(radios, (r) => r.createdAt, chaveAnterior),
       },
       manutencoes: {
-        atual: contarNoMes(manutencoes, (m) => m.data, chaveAtual),
-        anterior: contarNoMes(manutencoes, (m) => m.data, chaveAnterior),
+        atual: sparkManut.at(-1) ?? 0,
+        anterior: sparkManut.at(-2) ?? 0,
       },
     };
-  }, [radios, manutencoes]);
+  }, [radios, sparkManut]);
 
   const sparkTotal = useMemo(() => {
     const buckets = monthBuckets(radios, (r) => r.dataAquisicao || r.createdAt);
     let acc = 0;
     return buckets.map((v) => (acc += v));
   }, [radios]);
-  const sparkManut = useMemo(() => monthBuckets(manutencoes, (m) => m.data), [manutencoes]);
 
   return (
     <div>

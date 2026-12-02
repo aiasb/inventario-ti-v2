@@ -1,4 +1,4 @@
-import { api, qs } from '../api/client';
+import { api, getSessionVersion, qs } from '../api/client';
 import {
   AreaGeo,
   Colaborador,
@@ -34,6 +34,20 @@ interface Paginated<T> {
   meta: { total: number; page: number; limit: number; totalPages: number };
 }
 
+async function listPages<T>(path: string): Promise<T[]> {
+  const version = getSessionVersion();
+  const items: T[] = [];
+  const separator = path.includes('?') ? '&' : '?';
+  let page = 1;
+  while (true) {
+    const result = await api.get<Paginated<T>>(path + separator + 'page=' + page);
+    items.push(...result.data);
+    if (version !== getSessionVersion()) throw new Error('A sessão foi alterada.');
+    if (page >= (result.meta?.totalPages ?? 1)) return items;
+    page += 1;
+  }
+}
+
 /** Quando presente, vai no header Idempotency-Key — a fila de sincronização
  * offline (mobile/src/offline) reenvia a mesma chave em cada retry, então o
  * servidor devolve a resposta original em vez de repetir o efeito. */
@@ -49,6 +63,7 @@ export interface NovoEquipamentoInput {
   imei?: string | null;
   responsavelId?: number | null;
   setorId?: number | null;
+  fornecedorId?: number | null;
   status: 'Ativo' | 'Estoque';
   dataAquisicao?: string | null;
   dataGarantia?: string | null;
@@ -62,10 +77,14 @@ export interface NovaManutencaoInput {
   titulo: string;
   tipo: Manutencao['tipo'];
   tecnico?: string;
+  descricao?: string | null;
+  data?: string | null;
+  custo?: number | null;
 }
 
 export interface NovoTermoInput {
-  equipamentoId: number;
+  equipamentoId?: number;
+  equipamentoIds?: number[];
   colaborador: string;
   cargo?: string;
   responsavelId?: number | null;
@@ -126,6 +145,7 @@ function equipamentoBody(input: NovoEquipamentoInput) {
     imei: input.imei ? input.imei.trim() : null,
     responsavelId: input.responsavelId || null,
     setorId: input.setorId || null,
+    fornecedorId: input.fornecedorId || null,
     status: input.status,
     dataAquisicao: input.dataAquisicao || null,
     dataGarantia: input.dataGarantia || null,
@@ -139,8 +159,7 @@ function equipamentoBody(input: NovoEquipamentoInput) {
  */
 class RemoteRepository {
   async listEquipamentos(): Promise<Equipamento[]> {
-    const res = await api.get<Paginated<Equipamento>>(`/equipamentos${qs({ limit: 200, sort: '-updatedAt' })}`);
-    return res.data;
+    return listPages<Equipamento>(`/equipamentos${qs({ limit: 200, sort: '-updatedAt' })}`);
   }
 
   async createEquipamento(input: NovoEquipamentoInput, idempotencyKey?: string): Promise<Equipamento> {
@@ -156,10 +175,7 @@ class RemoteRepository {
   }
 
   async listManutencoes(equipamentoId?: number): Promise<Manutencao[]> {
-    const res = await api.get<Paginated<Manutencao>>(
-      `/manutencoes${qs({ limit: 200, equipamentoId, sort: '-data' })}`
-    );
-    return res.data;
+    return listPages<Manutencao>(`/manutencoes${qs({ limit: 200, equipamentoId, sort: '-data' })}`);
   }
 
   async createManutencao(input: NovaManutencaoInput, idempotencyKey?: string): Promise<Manutencao> {
@@ -170,6 +186,9 @@ class RemoteRepository {
         titulo: input.titulo.trim(),
         tipo: input.tipo,
         tecnico: input.tecnico?.trim() || null,
+        descricao: input.descricao?.trim() || null,
+        data: input.data || null,
+        custo: input.custo ?? null,
       },
       idemHeaders(idempotencyKey)
     );
@@ -182,8 +201,7 @@ class RemoteRepository {
   // ---- Termos ---------------------------------------------------------------
 
   async listTermos(): Promise<Termo[]> {
-    const res = await api.get<Paginated<Termo>>(`/termos${qs({ limit: 200, sort: '-data' })}`);
-    return res.data;
+    return listPages<Termo>(`/termos${qs({ limit: 200, sort: '-data' })}`);
   }
 
   async setTermoAssinatura(id: number, assinado: boolean, idempotencyKey?: string): Promise<Termo> {
@@ -199,12 +217,17 @@ class RemoteRepository {
   }
 
   async createTermo(input: NovoTermoInput, idempotencyKey?: string): Promise<Termo> {
+    const ids = input.equipamentoIds?.length
+      ? input.equipamentoIds
+      : input.equipamentoId
+      ? [input.equipamentoId]
+      : [];
     return api.post<Termo>(
       '/termos',
       {
         colaborador: input.colaborador.trim(),
         cargo: input.cargo?.trim() || null,
-        equipamentoIds: [input.equipamentoId],
+        equipamentoIds: ids,
         responsavelId: input.responsavelId || null,
         modeloId: input.modeloId || null,
         observacoes: input.observacoes?.trim() || null,
@@ -214,17 +237,13 @@ class RemoteRepository {
   }
 
   async listTermoModelos(): Promise<TermoModelo[]> {
-    const res = await api.get<Paginated<TermoModelo>>(`/termo-modelos${qs({ limit: 200 })}`);
-    return res.data;
+    return listPages<TermoModelo>(`/termo-modelos${qs({ limit: 200 })}`);
   }
 
   // ---- Responsáveis ------------------------------------------------------
 
   async listResponsaveis(somenteAtivos = true): Promise<Responsavel[]> {
-    const res = await api.get<Paginated<Responsavel>>(
-      `/responsaveis${qs({ limit: 200, ativo: somenteAtivos || undefined })}`
-    );
-    return res.data;
+    return listPages<Responsavel>(`/responsaveis${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createResponsavel(input: { nome: string; matricula?: string | null; cpf?: string | null; setorId?: number | null }): Promise<Responsavel> {
@@ -242,8 +261,7 @@ class RemoteRepository {
   // ---- Setores ------------------------------------------------------------
 
   async listSetores(somenteAtivos = true): Promise<Setor[]> {
-    const res = await api.get<Paginated<Setor>>(`/setores${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<Setor>(`/setores${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createSetor(input: { nome: string }): Promise<Setor> {
@@ -261,8 +279,7 @@ class RemoteRepository {
   // ---- Status (compartilhado TI/Geotecnologia) -------------------------------
 
   async listStatusAtivo(somenteAtivos = true): Promise<StatusAtivo[]> {
-    const res = await api.get<Paginated<StatusAtivo>>(`/status-ativo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<StatusAtivo>(`/status-ativo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createStatusAtivo(input: { nome: string }): Promise<StatusAtivo> {
@@ -280,10 +297,7 @@ class RemoteRepository {
   // ---- Tipos de equipamento -------------------------------------------------
 
   async listTiposEquipamento(somenteAtivos = true): Promise<TipoEquipamento[]> {
-    const res = await api.get<Paginated<TipoEquipamento>>(
-      `/tipos-equipamento${qs({ limit: 200, ativo: somenteAtivos || undefined })}`
-    );
-    return res.data;
+    return listPages<TipoEquipamento>(`/tipos-equipamento${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createTipoEquipamento(input: { nome: string; prefixoHostname?: string | null }): Promise<TipoEquipamento> {
@@ -301,10 +315,7 @@ class RemoteRepository {
   // ---- Fornecedores -------------------------------------------------------
 
   async listFornecedores(somenteAtivos = true): Promise<Fornecedor[]> {
-    const res = await api.get<Paginated<Fornecedor>>(
-      `/fornecedores${qs({ limit: 200, ativo: somenteAtivos || undefined })}`
-    );
-    return res.data;
+    return listPages<Fornecedor>(`/fornecedores${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createFornecedor(input: { nome: string; cnpj?: string | null; telefone?: string | null; email?: string | null }): Promise<Fornecedor> {
@@ -322,8 +333,7 @@ class RemoteRepository {
   // ---- Usuários (Acessos) --------------------------------------------------
 
   async listUsuarios(): Promise<UsuarioAdmin[]> {
-    const res = await api.get<Paginated<UsuarioAdmin>>(`/usuarios${qs({ limit: 100, sort: 'nome' })}`);
-    return res.data;
+    return listPages<UsuarioAdmin>(`/usuarios${qs({ limit: 100, sort: 'nome' })}`);
   }
 
   async createUsuario(input: { nome: string; email: string; senha: string; cargo?: string; perfilId: number; empresaIds?: number[] }): Promise<UsuarioAdmin> {
@@ -379,8 +389,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Rádios -------------------------------------------------
 
   async listRadios(): Promise<Radio[]> {
-    const res = await api.get<Paginated<Radio>>(`/radios${qs({ limit: 200, sort: '-updatedAt' })}`);
-    return res.data;
+    return listPages<Radio>(`/radios${qs({ limit: 200, sort: '-updatedAt' })}`);
   }
 
   async createRadio(input: NovoRadioInput, idempotencyKey?: string): Promise<Radio> {
@@ -396,10 +405,7 @@ class RemoteRepository {
   }
 
   async listManutencoesRadios(radioId?: number): Promise<ManutencaoRadio[]> {
-    const res = await api.get<Paginated<ManutencaoRadio>>(
-      `/manutencoes-radios${qs({ limit: 200, radioId, sort: '-data' })}`
-    );
-    return res.data;
+    return listPages<ManutencaoRadio>(`/manutencoes-radios${qs({ limit: 200, radioId, sort: '-data' })}`);
   }
 
   async createManutencaoRadio(input: NovaManutencaoRadioInput, idempotencyKey?: string): Promise<ManutencaoRadio> {
@@ -423,8 +429,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Frotas --------------------------------------------------
 
   async listFrotas(somenteAtivos = true): Promise<Frota[]> {
-    const res = await api.get<Paginated<Frota>>(`/frotas${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<Frota>(`/frotas${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createFrota(input: { numero: string; nome: string }): Promise<Frota> {
@@ -442,8 +447,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Insumos --------------------------------------------------
 
   async listInsumos(somenteAtivos = true): Promise<Insumo[]> {
-    const res = await api.get<Paginated<Insumo>>(`/insumos${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<Insumo>(`/insumos${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createInsumo(input: { nome: string }): Promise<Insumo> {
@@ -461,8 +465,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Áreas ----------------------------------------------------
 
   async listAreasGeo(somenteAtivos = true): Promise<AreaGeo[]> {
-    const res = await api.get<Paginated<AreaGeo>>(`/areas-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<AreaGeo>(`/areas-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createAreaGeo(input: { nome: string; sigla?: string | null }): Promise<AreaGeo> {
@@ -480,10 +483,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Responsáveis ---------------------------------------------
 
   async listResponsaveisGeo(somenteAtivos = true): Promise<ResponsavelGeo[]> {
-    const res = await api.get<Paginated<ResponsavelGeo>>(
-      `/responsaveis-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`
-    );
-    return res.data;
+    return listPages<ResponsavelGeo>(`/responsaveis-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createResponsavelGeo(input: {
@@ -524,10 +524,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Modelos de rádio ------------------------------------------
 
   async listModelosRadio(somenteAtivos = true): Promise<ModeloRadio[]> {
-    const res = await api.get<Paginated<ModeloRadio>>(
-      `/modelos-radio${qs({ limit: 200, ativo: somenteAtivos || undefined })}`
-    );
-    return res.data;
+    return listPages<ModeloRadio>(`/modelos-radio${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createModeloRadio(input: {
@@ -562,8 +559,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Transportadoras -------------------------------------------
 
   async listTransportadoras(somenteAtivos = true): Promise<Transportadora[]> {
-    const res = await api.get<Paginated<Transportadora>>(`/transportadoras${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<Transportadora>(`/transportadoras${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createTransportadora(input: { nome: string; cnpj?: string; telefone?: string; email?: string }): Promise<Transportadora> {
@@ -581,8 +577,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Fornecedores -----------------------------------------------
 
   async listFornecedoresGeo(somenteAtivos = true): Promise<FornecedorGeo[]> {
-    const res = await api.get<Paginated<FornecedorGeo>>(`/fornecedores-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<FornecedorGeo>(`/fornecedores-geo${qs({ limit: 200, ativo: somenteAtivos || undefined })}`);
   }
 
   async createFornecedorGeo(input: { nome: string; cnpj?: string; telefone?: string; email?: string }): Promise<FornecedorGeo> {
@@ -600,8 +595,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Ocorrências -------------------------------------------------
 
   async listOcorrencias(status?: StatusOcorrencia): Promise<Ocorrencia[]> {
-    const res = await api.get<Paginated<Ocorrencia>>(`/ocorrencias${qs({ limit: 300, sort: '-data', status })}`);
-    return res.data;
+    return listPages<Ocorrencia>(`/ocorrencias${qs({ limit: 300, sort: '-data', status })}`);
   }
 
   async createOcorrencia(input: {
@@ -644,8 +638,7 @@ class RemoteRepository {
   // ---- Geotecnologia: Colaboradores -----------------------------------------------
 
   async listColaboradores(somenteAtivos = true): Promise<Colaborador[]> {
-    const res = await api.get<Paginated<Colaborador>>(`/colaboradores${qs({ limit: 300, ativo: somenteAtivos || undefined })}`);
-    return res.data;
+    return listPages<Colaborador>(`/colaboradores${qs({ limit: 300, ativo: somenteAtivos || undefined })}`);
   }
 
   async createColaborador(input: { matricula?: string | null; nome: string; funcao?: string | null; departamento?: string | null; ativo?: boolean }): Promise<Colaborador> {

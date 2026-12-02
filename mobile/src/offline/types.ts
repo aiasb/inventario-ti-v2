@@ -49,6 +49,8 @@ export interface TempIdMaps {
   equipamento: Record<number, number>;
   termo: Record<number, number>;
   radio: Record<number, number>;
+  os: Record<number, number>;
+  osRadio: Record<number, number>;
 }
 
 export interface SyncState {

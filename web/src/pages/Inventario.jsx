@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePageHeader } from '../context/HeaderContext.jsx';
 import { useFetch, useLookup } from '../hooks/useApi.js';
-import { api } from '../api/client.js';
+import { api, qs } from '../api/client.js';
 import { FiltersBar } from '../components/FiltersBar.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { Drawer } from '../components/Drawer.jsx';
@@ -141,21 +141,14 @@ export function Inventario() {
     }
   }
 
-  function exportCsv() {
-    const header = ['Serial', 'Tipo', 'Modelo', 'Hostname', 'IMEI', 'Usuário', 'Setor', 'Status', 'Garantia'];
-    const rows = equipamentos.map((e) => [
-      e.serial, e.tipo?.nome, e.modelo, e.hostname || '', e.imei || '', e.usuarioResponsavel || '',
-      e.setor?.nome || '', e.status, formatDate(e.dataGarantia),
-    ]);
-    const csv = [header, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
-    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'inventario-ti-usina-cacu.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-    toast('CSV exportado com sucesso.');
+  async function exportCsv() {
+    try {
+      const { page, limit, ...params } = queryParams;
+      await api.download('/equipamentos/export/csv' + qs(params), 'inventario-ti-usina-cacu.csv');
+      toast('CSV exportado com sucesso.');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   }
 
   function openEdit(e) {

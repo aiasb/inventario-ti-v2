@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useLookup } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -117,7 +117,7 @@ function emptyFormFor(tab) {
 
 function CadastroTable({ tab }) {
   const { toast } = useToast();
-  const { data, loading, reload } = useFetch(`/${tab.key}`, { limit: 100 }, [tab.key]);
+  const { data, loading, reload } = useFetchAll(`/${tab.key}`, { limit: 100 }, [tab.key]);
   const items = data?.data || [];
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -249,7 +249,7 @@ function CadastroTable({ tab }) {
 
 function emptyResponsavelForm() {
   return {
-    nome: '', matricula: '', setor: '', legenda: '', areaId: '', ativo: true,
+    nome: '', matricula: '', areaId: '', ativo: true,
   };
 }
 
@@ -264,10 +264,10 @@ function ResponsaveisTab() {
   const [areaFiltro, setAreaFiltro] = useState('');
 
   const areasGeo = useLookup('/areas-geo');
-  const { data, loading, reload } = useFetch('/responsaveis-geo', { limit: 200, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/responsaveis-geo', { limit: 200, sort: 'nome' });
   const responsaveis = data?.data || [];
 
-  const { data: radiosData } = useFetch('/radios', { limit: 500 });
+  const { data: radiosData } = useFetchAll('/radios', { limit: 500 });
   const radios = radiosData?.data || [];
 
   const radiosPorResponsavel = useMemo(() => {
@@ -312,7 +312,7 @@ function ResponsaveisTab() {
   function openEdit(r) {
     setEditingId(r.id);
     setForm({
-      nome: r.nome, matricula: r.matricula || '', setor: r.setor || '', legenda: r.legenda || '',
+      nome: r.nome, matricula: r.matricula || '',
       areaId: r.areaId || '', ativo: r.ativo,
     });
     setShowForm(true);
@@ -449,14 +449,6 @@ function ResponsaveisTab() {
                 <label>Matrícula</label>
                 <input className="input" value={form.matricula} onChange={(e) => setForm((f) => ({ ...f, matricula: e.target.value }))} />
               </div>
-              <div className="field">
-                <label>Setor</label>
-                <input className="input" value={form.setor} onChange={(e) => setForm((f) => ({ ...f, setor: e.target.value }))} />
-              </div>
-              <div className="field">
-                <label>Legenda</label>
-                <input className="input" placeholder="Ex.: IN" value={form.legenda} onChange={(e) => setForm((f) => ({ ...f, legenda: e.target.value }))} />
-              </div>
               <div className="field full">
                 <label>Área</label>
                 <select className="input" value={form.areaId} onChange={(e) => setForm((f) => ({ ...f, areaId: e.target.value }))}>
@@ -500,10 +492,10 @@ function ModelosTab() {
   const [showFiltro, setShowFiltro] = useState(false);
   const [tipoFiltro, setTipoFiltro] = useState('');
 
-  const { data, loading, reload } = useFetch('/modelos-radio', { limit: 200, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/modelos-radio', { limit: 200, sort: 'nome' });
   const modelos = data?.data || [];
 
-  const { data: radiosData } = useFetch('/radios', { limit: 500 });
+  const { data: radiosData } = useFetchAll('/radios', { limit: 500 });
   const radios = radiosData?.data || [];
 
   // "Quantidade de rádios" compara o texto de radios.modelo com o nome

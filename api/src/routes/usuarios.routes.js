@@ -110,7 +110,7 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, u.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     const empresasMap = await loadEmpresasMap(rows.map((r) => r.id));

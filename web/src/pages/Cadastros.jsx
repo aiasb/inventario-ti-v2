@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch } from '../hooks/useApi.js';
+import { useFetchAll } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -71,7 +71,7 @@ function emptyFormFor(tab) {
 
 function CadastroTable({ tab }) {
   const { toast } = useToast();
-  const { data, loading, reload } = useFetch(`/${tab.key}`, { limit: 100 }, [tab.key]);
+  const { data, loading, reload } = useFetchAll(`/${tab.key}`, { limit: 100 }, [tab.key]);
   const items = data?.data || [];
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);

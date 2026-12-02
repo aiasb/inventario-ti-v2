@@ -1,10 +1,11 @@
+import { idempotentHandler } from '../middleware/idempotency.js';
 import { Router } from 'express';
 import fs from 'node:fs';
-import { query, pool } from '../db.js';
+import { query, transaction } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound, badRequest } from '../utils/errors.js';
 import { parsePagination, buildSort, paginatedResponse } from '../utils/pagination.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requirePermission, requireEmpresa } from '../middleware/auth.js';
 import { formatDateBR } from '../utils/formatDate.js';
 import { renderDocxTemplate, renderDocxTemplateToHtml } from '../utils/docx.js';
 import { renderTermoPdf } from '../utils/pdf.js';
@@ -14,15 +15,7 @@ const router = Router();
 
 const SORT_COLUMNS = { numero: 't.numero', colaborador: 't.colaborador', data: 't.data', updatedAt: 't.updated_at' };
 
-async function mapTermo(row) {
-  const { rows: equipamentos } = await query(
-    `SELECT e.id, e.serial, e.modelo, e.hostname, e.imei, te2.nome AS tipo_nome
-     FROM termo_equipamentos te
-     JOIN equipamentos e ON e.id = te.equipamento_id
-     LEFT JOIN tipos_equipamento te2 ON te2.id = e.tipo_id
-     WHERE te.termo_id = $1`,
-    [row.id]
-  );
+function mapTermo(row) {
   return {
     id: row.id,
     numero: row.numero,
@@ -40,7 +33,7 @@ async function mapTermo(row) {
     responsavel: row.responsavel_id
       ? { id: row.responsavel_id, nome: row.resp_nome, cpf: row.resp_cpf, matricula: row.resp_matricula, setor: row.resp_setor_nome }
       : null,
-    equipamentos: equipamentos.map((e) => ({
+    equipamentos: row.equipamentos.map((e) => ({
       id: e.id, serial: e.serial, modelo: e.modelo,
       hostname: e.hostname, imei: e.imei, tipo: e.tipo_nome,
     })),
@@ -51,14 +44,26 @@ async function mapTermo(row) {
 
 const BASE_SELECT = `
   SELECT t.*, tm.nome AS modelo_nome, tm.texto AS modelo_texto, tm.arquivo_path AS modelo_arquivo_path,
-         resp.nome AS resp_nome, resp.cpf AS resp_cpf, resp.matricula AS resp_matricula, rs.nome AS resp_setor_nome
+         resp.nome AS resp_nome, resp.cpf AS resp_cpf, resp.matricula AS resp_matricula, rs.nome AS resp_setor_nome,
+         COALESCE(eq.equipamentos, '[]'::jsonb) AS equipamentos
   FROM termos t
   LEFT JOIN termo_modelos tm ON tm.id = t.modelo_id
   LEFT JOIN responsaveis resp ON resp.id = t.responsavel_id
   LEFT JOIN setores rs ON rs.id = resp.setor_id
+  LEFT JOIN LATERAL (
+    SELECT jsonb_agg(item ORDER BY item.id) AS equipamentos
+    FROM (
+      SELECT e.id, e.serial, e.modelo, e.hostname, e.imei, tipo.nome AS tipo_nome
+      FROM termo_equipamentos te
+      JOIN equipamentos e ON e.id = te.equipamento_id
+      LEFT JOIN tipos_equipamento tipo ON tipo.id = e.tipo_id
+      WHERE te.termo_id = t.id
+    ) item
+  ) eq ON TRUE
 `;
 
 async function nextNumero() {
+  await query('SELECT pg_advisory_xact_lock(82103, 3)');
   const { rows } = await query(`SELECT numero FROM termos ORDER BY id DESC LIMIT 1`);
   const last = rows[0]?.numero;
   const n = last ? parseInt(last.replace('TERMO-', ''), 10) + 1 : 1;
@@ -78,6 +83,7 @@ async function nextNumero() {
 router.get(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'ver'),
   asyncHandler(async (req, res) => {
     const { q, assinado } = req.query;
@@ -101,10 +107,10 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, t.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
-    const data = await Promise.all(rows.map(mapTermo));
+    const data = rows.map(mapTermo);
     res.json(paginatedResponse({ data, total, page, limit }));
   })
 );
@@ -112,6 +118,7 @@ router.get(
 router.get(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE t.id = $1 AND t.deleted_at IS NULL`, [req.params.id]);
@@ -133,53 +140,46 @@ router.get(
 router.post(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'criar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { colaborador, cargo, data, observacoes, equipamentoIds, modeloId, responsavelId } = req.body;
     if (!colaborador || !Array.isArray(equipamentoIds) || equipamentoIds.length === 0) {
       throw badRequest('Campos obrigatórios: colaborador e ao menos um equipamentoId.');
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
+    const termo = await transaction(async () => {
       const numero = await nextNumero();
-      const { rows } = await client.query(
+      const { rows } = await query(
         `INSERT INTO termos (numero, colaborador, cargo, data, observacoes, modelo_id, responsavel_id)
          VALUES ($1,$2,$3,COALESCE($4,CURRENT_DATE),$5,$6,$7) RETURNING id`,
         [numero, colaborador, cargo || null, data || null, observacoes || null, modeloId || null, responsavelId || null]
       );
       const termoId = rows[0].id;
       for (const equipamentoId of equipamentoIds) {
-        await client.query(`INSERT INTO termo_equipamentos (termo_id, equipamento_id) VALUES ($1,$2)`, [
+        await query(`INSERT INTO termo_equipamentos (termo_id, equipamento_id) VALUES ($1,$2)`, [
           termoId, equipamentoId,
         ]);
       }
-      await client.query('COMMIT');
 
       const { rows: created } = await query(`${BASE_SELECT} WHERE t.id = $1`, [termoId]);
-      res.status(201).json(await mapTermo(created[0]));
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+      return mapTermo(created[0]);
+    });
+    res.status(201).json(termo);
   })
 );
 
 router.put(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const existing = await query(`SELECT id FROM termos WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (!existing.rows[0]) throw notFound('Termo');
 
     const { equipamentoIds } = req.body;
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
+    await transaction(async () => {
       const fields = {
         colaborador: 'colaborador', cargo: 'cargo', data: 'data', observacoes: 'observacoes',
         modeloId: 'modelo_id', assinado: 'assinado', dataAssinatura: 'data_assinatura',
@@ -195,23 +195,17 @@ router.put(
       }
       if (sets.length > 0) {
         params.push(req.params.id);
-        await client.query(`UPDATE termos SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
+        await query(`UPDATE termos SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
       }
       if (Array.isArray(equipamentoIds)) {
-        await client.query(`DELETE FROM termo_equipamentos WHERE termo_id = $1`, [req.params.id]);
+        await query(`DELETE FROM termo_equipamentos WHERE termo_id = $1`, [req.params.id]);
         for (const equipamentoId of equipamentoIds) {
-          await client.query(`INSERT INTO termo_equipamentos (termo_id, equipamento_id) VALUES ($1,$2)`, [
+          await query(`INSERT INTO termo_equipamentos (termo_id, equipamento_id) VALUES ($1,$2)`, [
             req.params.id, equipamentoId,
           ]);
         }
       }
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
 
     const { rows } = await query(`${BASE_SELECT} WHERE t.id = $1`, [req.params.id]);
     res.json(await mapTermo(rows[0]));
@@ -274,6 +268,7 @@ async function loadTermoParaDocumento(id) {
 router.get(
   '/:id/documento',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'ver'),
   asyncHandler(async (req, res) => {
     const { termo, templatePath, data } = await loadTermoParaDocumento(req.params.id);
@@ -301,6 +296,7 @@ router.get(
 router.get(
   '/:id/documento/preview',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'ver'),
   asyncHandler(async (req, res) => {
     const { templatePath, data } = await loadTermoParaDocumento(req.params.id);
@@ -323,6 +319,7 @@ router.get(
 router.get(
   '/:id/documento/pdf',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE t.id = $1 AND t.deleted_at IS NULL`, [req.params.id]);
@@ -358,8 +355,9 @@ router.get(
 router.patch(
   '/:id/assinatura',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { assinado } = req.body;
     if (typeof assinado !== 'boolean') throw badRequest('Informe "assinado" como booleano.');
     const result = await query(
@@ -386,8 +384,9 @@ router.patch(
 router.patch(
   '/:id/devolucao',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { devolvido } = req.body;
     if (typeof devolvido !== 'boolean') throw badRequest('Informe "devolvido" como booleano.');
     const result = await query(
@@ -404,8 +403,9 @@ router.patch(
 router.delete(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('termos', 'excluir'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const result = await query(`UPDATE termos SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (result.rowCount === 0) throw notFound('Termo');
     res.status(204).send();

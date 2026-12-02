@@ -31,10 +31,97 @@ function radioId(r) {
 
 function emptyForm() {
   return {
-    numeroSerie: '', modelo: '', idDigital: '', idAnalogico: '', tipo: '', codigo: '',
+    numeroSerie: '', modelo: '', idDigital: '', idAnalogico: '', tipo: '',
     colaboradorResponsavel: '', frotaId: '', areaId: '', responsavelId: '',
     status: 'Ativo', dataAquisicao: '', observacoes: '',
   };
+}
+
+function siglaRadio(area, tipo, idDigital) {
+  const letra = { Movel: 'm', Portatil: 'p' }[tipo];
+  const id = String(idDigital ?? '').trim();
+  return area?.sigla?.trim() && letra && id ? area.sigla.trim() + letra + id : '';
+}
+
+function useNomesAtivos(path, showForm) {
+  const [nomes, setNomes] = useState([]);
+  const [erro, setErro] = useState('');
+  useEffect(() => {
+    if (!showForm) return;
+    let ativo = true;
+    setErro('');
+    async function carregar() {
+      const nomes = new Set();
+      let pagina = 1;
+      let total;
+      do {
+        const resposta = await api.get(path + '?ativo=true&limit=200&page=' + pagina);
+        resposta.data.forEach((item) => nomes.add(item.nome));
+        total = resposta.meta.totalPages;
+        pagina++;
+      } while (ativo && pagina <= total);
+      if (ativo) setNomes([...nomes].sort((a, b) => a.localeCompare(b, 'pt-BR')));
+    }
+    setNomes([]);
+    carregar().catch((erro) => { if (ativo) setErro(erro.message); });
+    return () => { ativo = false; };
+  }, [showForm, path]);
+  return [nomes, erro];
+}
+
+function BuscaCadastro({ label, value, onChange, options }) {
+  const [busca, setBusca] = useState(null);
+  const selecionado = options.find((item) => String(item.value) === String(value));
+  const normalizar = (texto) => texto.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const resultados = busca === null ? [] : options.filter((item) =>
+    normalizar(item.label).includes(normalizar(busca.trim()))
+  );
+
+  function selecionar(valor) {
+    onChange(valor);
+    setBusca(null);
+  }
+
+  return (
+    <div className="field" style={{ position: 'relative' }} onBlur={(e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setBusca(null);
+    }} onKeyDown={(e) => {
+      if (e.key === 'Escape' && busca !== null) {
+        e.stopPropagation();
+        setBusca(null);
+      }
+    }}>
+      <label>
+        {label}
+        <input className="input" autoComplete="off" placeholder="Buscar..."
+          value={busca ?? selecionado?.label ?? ''}
+          onFocus={() => setBusca('')} onClick={() => { if (busca === null) setBusca(''); }}
+          onChange={(e) => setBusca(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && busca !== null) {
+              e.preventDefault();
+              if (resultados.length === 1) selecionar(resultados[0].value);
+            }
+          }}
+        />
+      </label>
+      {busca !== null && (
+        <div aria-label={label} role="group" style={{
+          position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 2,
+          maxHeight: 180, overflowY: 'auto', background: 'var(--panel, #141b22)',
+          border: '1px solid var(--border)', borderRadius: 8,
+        }}>
+          {value && <button type="button" className="btn btn-ghost" onClick={() => selecionar('')}>Limpar seleção</button>}
+          {resultados.map((item) => (
+            <button type="button" className="btn btn-ghost" key={item.value}
+              style={{ display: 'block', width: '100%', textAlign: 'left', whiteSpace: 'normal' }}
+              onClick={() => selecionar(item.value)}>{item.label}</button>
+          ))}
+          {resultados.length === 0 && <div className="text-muted" style={{ padding: 8 }}>Nenhum resultado</div>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function Radios() {
@@ -57,6 +144,10 @@ export function Radios() {
   const frotas = useLookup('/frotas');
   const areasGeo = useLookup('/areas-geo');
   const responsaveisGeo = useLookup('/responsaveis-geo');
+
+  const [modelos, erroModelos] = useNomesAtivos('/modelos-radio', showForm);
+  const [colaboradores, erroColaboradores] = useNomesAtivos('/colaboradores', showForm);
+  const areaSelecionada = areasGeo.find((area) => String(area.id) === String(form.areaId));
 
   const queryParams = {
     ...filters,
@@ -130,7 +221,7 @@ export function Radios() {
     setForm({
       numeroSerie: r.numeroSerie, modelo: r.modelo || '',
       idDigital: r.idDigital || '', idAnalogico: r.idAnalogico || '',
-      tipo: r.tipo || '', codigo: r.codigo || '', colaboradorResponsavel: r.colaboradorResponsavel || '',
+      tipo: r.tipo || '', colaboradorResponsavel: r.colaboradorResponsavel || '',
       frotaId: r.frota?.id || '',
       areaId: r.area?.id || '', responsavelId: r.responsavel?.id || '',
       status: r.status, dataAquisicao: r.dataAquisicao?.slice(0, 10) || '', observacoes: r.observacoes || '',
@@ -142,7 +233,9 @@ export function Radios() {
     e.preventDefault();
     setSaving(true);
     try {
-      const payload = { ...form };
+      const payload = { ...form, colaboradorResponsavel: form.colaboradorResponsavel || null,
+        frotaId: form.frotaId || null, areaId: form.areaId || null, responsavelId: form.responsavelId || null,
+      };
       Object.keys(payload).forEach((k) => {
         if (payload[k] === '') delete payload[k];
       });
@@ -325,16 +418,18 @@ export function Radios() {
               </div>
               <div className="field">
                 <label>Modelo</label>
-                <input className="input" value={form.modelo} onChange={(e) => setForm((f) => ({ ...f, modelo: e.target.value }))} />
+                <select className="input" aria-label="Modelo" value={form.modelo} onChange={(e) => setForm((f) => ({ ...f, modelo: e.target.value }))}>
+                  <option value="">Selecione</option>
+                  {form.modelo && !modelos.includes(form.modelo) && <option>{form.modelo}</option>}
+                  {modelos.map((nome) => <option key={nome}>{nome}</option>)}
+                </select>
+                {erroModelos && <small role="alert">{erroModelos}</small>}
               </div>
-              <div className="field">
-                <label>Código (ID do rádio)</label>
-                <input className="input" placeholder="Ex.: m3108" value={form.codigo} onChange={(e) => setForm((f) => ({ ...f, codigo: e.target.value }))} />
-              </div>
-              <div className="field">
-                <label>Colaborador Responsável</label>
-                <input className="input" value={form.colaboradorResponsavel} onChange={(e) => setForm((f) => ({ ...f, colaboradorResponsavel: e.target.value }))} />
-              </div>
+              <BuscaCadastro label="Colaborador responsável" value={form.colaboradorResponsavel}
+                onChange={(value) => setForm((f) => ({ ...f, colaboradorResponsavel: value }))}
+                options={[...new Set([...colaboradores, form.colaboradorResponsavel].filter(Boolean))].map((nome) => ({ value: nome, label: nome }))}
+              />
+              {erroColaboradores && <small role="alert" className="full">{erroColaboradores}</small>}
               <div className="field">
                 <label>ID Digital</label>
                 <input className="input" value={form.idDigital} onChange={(e) => setForm((f) => ({ ...f, idDigital: e.target.value }))} />
@@ -343,33 +438,18 @@ export function Radios() {
                 <label>ID Analógico</label>
                 <input className="input" value={form.idAnalogico} onChange={(e) => setForm((f) => ({ ...f, idAnalogico: e.target.value }))} />
               </div>
-              <div className="field">
-                <label>Frota</label>
-                <select className="input" value={form.frotaId} onChange={(e) => setForm((f) => ({ ...f, frotaId: e.target.value }))}>
-                  <option value="">—</option>
-                  {frotas.filter((f) => f.ativo || String(f.id) === String(form.frotaId)).map((f) => (
-                    <option key={f.id} value={f.id}>{f.numero} · {f.nome}{!f.ativo ? ' (inativa)' : ''}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label>Área</label>
-                <select className="input" value={form.areaId} onChange={(e) => setForm((f) => ({ ...f, areaId: e.target.value }))}>
-                  <option value="">—</option>
-                  {areasGeo.filter((a) => a.ativo || String(a.id) === String(form.areaId)).map((a) => (
-                    <option key={a.id} value={a.id}>{a.sigla ? `${a.sigla} · ` : ''}{a.nome}{!a.ativo ? ' (inativa)' : ''}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label>Responsável</label>
-                <select className="input" value={form.responsavelId} onChange={(e) => setForm((f) => ({ ...f, responsavelId: e.target.value }))}>
-                  <option value="">—</option>
-                  {responsaveisGeo.filter((r) => r.ativo || String(r.id) === String(form.responsavelId)).map((r) => (
-                    <option key={r.id} value={r.id}>{r.nome}{!r.ativo ? ' (inativo)' : ''}</option>
-                  ))}
-                </select>
-              </div>
+              <BuscaCadastro label="Frota" value={form.frotaId}
+                onChange={(value) => setForm((f) => ({ ...f, frotaId: value }))}
+                options={frotas.filter((f) => f.ativo || String(f.id) === String(form.frotaId)).map((f) => ({ value: f.id, label: f.numero + ' · ' + f.nome }))}
+              />
+              <BuscaCadastro label="Área" value={form.areaId}
+                onChange={(value) => setForm((f) => ({ ...f, areaId: value }))}
+                options={areasGeo.filter((a) => a.ativo || String(a.id) === String(form.areaId)).map((a) => ({ value: a.id, label: [a.sigla, a.nome].filter(Boolean).join(' · ') }))}
+              />
+              <BuscaCadastro label="Responsável" value={form.responsavelId}
+                onChange={(value) => setForm((f) => ({ ...f, responsavelId: value }))}
+                options={responsaveisGeo.filter((r) => r.ativo || String(r.id) === String(form.responsavelId)).map((r) => ({ value: r.id, label: r.nome }))}
+              />
               <div className="field">
                 <label>Status</label>
                 <select className="input" value={form.status} onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}>
@@ -382,6 +462,10 @@ export function Radios() {
               <div className="field">
                 <label>Data de aquisição</label>
                 <input type="date" className="input" value={form.dataAquisicao} onChange={(e) => setForm((f) => ({ ...f, dataAquisicao: e.target.value }))} />
+              </div>
+              <div className="field">
+                <label htmlFor="radio-sigla">Sigla</label>
+                <input id="radio-sigla" className="input" readOnly value={siglaRadio(areaSelecionada, form.tipo, form.idDigital)} />
               </div>
               <div className="field full">
                 <label>Observações</label>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BottomSheet } from '../components/BottomSheet';
 import { FormField } from '../components/FormField';
 import { SelectField } from '../components/SelectField';
@@ -29,6 +29,8 @@ export function NovaOsSheet({
   const [titulo, setTitulo] = useState('');
   const [tipo, setTipo] = useState<TipoManutencao>('Corretiva');
   const [tecnico, setTecnico] = useState('');
+  const [custo, setCusto] = useState('');
+  const [descricao, setDescricao] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -39,6 +41,8 @@ export function NovaOsSheet({
     setTitulo('');
     setTipo('Corretiva');
     setTecnico('');
+    setCusto('');
+    setDescricao('');
   }
 
   async function handleSave() {
@@ -52,7 +56,15 @@ export function NovaOsSheet({
     }
     setSaving(true);
     try {
-      const os = await abrirOs({ equipamentoId: selecionado.id, titulo, tipo, tecnico });
+      const parsedCusto = custo ? parseFloat(custo.replace(',', '.')) : undefined;
+      const os = await abrirOs({
+        equipamentoId: selecionado.id,
+        titulo,
+        tipo,
+        tecnico,
+        custo: isNaN(parsedCusto!) ? undefined : parsedCusto,
+        descricao,
+      });
       reset();
       onClose();
       showToast(`${os.os} aberta para ${selecionado.serial}.`);
@@ -62,7 +74,7 @@ export function NovaOsSheet({
   }
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} heightPercent={0.68}>
+    <BottomSheet visible={visible} onClose={onClose} heightPercent={0.82}>
       <View style={styles.headerRow}>
         <Text style={styles.title}>Abrir OS</Text>
         {equipamento && (
@@ -72,19 +84,30 @@ export function NovaOsSheet({
         )}
       </View>
 
-      {!equipamento && (
-        <EquipamentoPickerField
-          label="Equipamento"
-          required
-          value={selecionado}
-          equipamentos={equipamentos}
-          onChange={setSelecionado}
-        />
-      )}
+      <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        {!equipamento && (
+          <EquipamentoPickerField
+            label="Equipamento"
+            required
+            value={selecionado}
+            equipamentos={equipamentos}
+            onChange={setSelecionado}
+          />
+        )}
 
-      <FormField label="Título" required placeholder="Ex.: Tela com defeito" value={titulo} onChangeText={setTitulo} />
-      <SelectField label="Tipo" value={tipo} options={TIPOS} onChange={(v) => setTipo(v as TipoManutencao)} />
-      <FormField label="Técnico responsável" placeholder="Nome do técnico" value={tecnico} onChangeText={setTecnico} />
+        <FormField label="Título" required placeholder="Ex.: Tela com defeito" value={titulo} onChangeText={setTitulo} />
+        <SelectField label="Tipo" value={tipo} options={TIPOS} onChange={(v) => setTipo(v as TipoManutencao)} />
+        <FormField label="Técnico responsável" placeholder="Nome do técnico" value={tecnico} onChangeText={setTecnico} />
+        <FormField label="Custo estimado (R$)" placeholder="0.00" keyboardType="numeric" value={custo} onChangeText={setCusto} />
+        <FormField
+          label="Descrição detalhada"
+          placeholder="Descreva o problema ou serviço a ser realizado…"
+          value={descricao}
+          onChangeText={setDescricao}
+          multiline
+          style={{ minHeight: 70, textAlignVertical: 'top', paddingTop: 10 }}
+        />
+      </ScrollView>
 
       <View style={styles.actions}>
         <Pressable style={styles.cancelBtn} onPress={onClose}>

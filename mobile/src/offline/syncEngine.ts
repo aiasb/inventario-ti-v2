@@ -7,8 +7,12 @@ import { loadQueue, saveQueue, loadTempIdMaps, saveTempIdMaps } from './queue';
 import { QueuedOperation, StoredQueueItem, SyncState, TempIdMaps } from './types';
 
 let queue: StoredQueueItem[] = [];
-let tempIds: TempIdMaps = { equipamento: {}, termo: {}, radio: {} };
-let initialized = false;
+let tempIds: TempIdMaps = { equipamento: {}, termo: {}, radio: {}, os: {}, osRadio: {} };
+let scope: string | null = null;
+let activeFlush: Promise<void> | null = null;
+let queueWrites: Promise<void> = Promise.resolve();
+const pendingWrites = new Set<string>();
+let appStateSubscription: ReturnType<typeof AppState.addEventListener> | null = null;
 let flushing = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -72,23 +76,43 @@ function clearTimerIfIdle() {
   }
 }
 
-/** Carrega o estado persistido e liga os gatilhos automáticos de sincronização.
- * Chamar uma vez no boot do app (idempotente — chamadas seguintes são no-op). */
-export async function init(): Promise<void> {
-  if (initialized) return;
-  initialized = true;
-  queue = await loadQueue();
-  tempIds = await loadTempIdMaps();
-  ensureTimer();
+function persistQueue(sessionScope: string): Promise<void> {
+  const snapshot = queue.map((item) => ({ ...item }));
+  const write = queueWrites.then(() => saveQueue(sessionScope, snapshot));
+  queueWrites = write.catch(() => {});
+  return write;
+}
 
-  AppState.addEventListener('change', (next) => {
+export async function init(sessionScope: string): Promise<void> {
+  await stop();
+  [queue, tempIds] = await Promise.all([loadQueue(sessionScope), loadTempIdMaps(sessionScope)]);
+  scope = sessionScope;
+  ensureTimer();
+  notify();
+  appStateSubscription = AppState.addEventListener('change', (next) => {
     if (next === 'active') void flush();
   });
 
   void flush();
 }
 
-function resolveId(kind: 'equipamento' | 'termo' | 'radio', id: number): number {
+export async function stop(): Promise<void> {
+  scope = null;
+  if (timer) clearInterval(timer);
+  timer = null;
+  appStateSubscription?.remove();
+  appStateSubscription = null;
+  try {
+    await activeFlush;
+  } finally {
+    await queueWrites;
+    queue = [];
+    tempIds = { equipamento: {}, termo: {}, radio: {}, os: {}, osRadio: {} };
+    notify();
+  }
+}
+
+function resolveId(kind: keyof TempIdMaps, id: number): number {
   if (id >= 0) return id;
   return tempIds[kind][id] ?? id;
 }
@@ -108,14 +132,14 @@ interface DispatchBlocked {
   message: string;
 }
 
-async function dispatchOnce(item: StoredQueueItem): Promise<DispatchOk | DispatchNetworkError | DispatchBlocked> {
+async function dispatchOnce(sessionScope: string, item: StoredQueueItem): Promise<DispatchOk | DispatchNetworkError | DispatchBlocked> {
   const idem = item.id;
   try {
     switch (item.op.kind) {
       case 'criarEquipamento': {
         const created = await repository.createEquipamento(item.op.input, idem);
         tempIds.equipamento[item.op.tempId] = created.id;
-        await saveTempIdMaps(tempIds);
+        await saveTempIdMaps(sessionScope, tempIds);
         return { ok: true, tempId: item.op.tempId, realId: created.id };
       }
       case 'editarEquipamento': {
@@ -130,14 +154,20 @@ async function dispatchOnce(item: StoredQueueItem): Promise<DispatchOk | Dispatc
       }
       case 'abrirOs': {
         const equipamentoId = resolveId('equipamento', item.op.input.equipamentoId);
-        await repository.createManutencao({ ...item.op.input, equipamentoId }, idem);
+        const created = await repository.createManutencao({ ...item.op.input, equipamentoId }, idem);
+        tempIds.os[item.op.tempId] = created.id;
+        await saveTempIdMaps(sessionScope, tempIds);
         return { ok: true };
       }
       case 'criarTermo': {
-        const equipamentoId = resolveId('equipamento', item.op.input.equipamentoId);
-        const created = await repository.createTermo({ ...item.op.input, equipamentoId }, idem);
+        const eqIds = item.op.input.equipamentoIds?.length
+          ? item.op.input.equipamentoIds.map((id) => resolveId('equipamento', id))
+          : item.op.input.equipamentoId
+          ? [resolveId('equipamento', item.op.input.equipamentoId)]
+          : [];
+        const created = await repository.createTermo({ ...item.op.input, equipamentoIds: eqIds }, idem);
         tempIds.termo[item.op.tempId] = created.id;
-        await saveTempIdMaps(tempIds);
+        await saveTempIdMaps(sessionScope, tempIds);
         return { ok: true, tempId: item.op.tempId, realId: created.id };
       }
       case 'alternarAssinaturaTermo': {
@@ -158,7 +188,7 @@ async function dispatchOnce(item: StoredQueueItem): Promise<DispatchOk | Dispatc
       case 'criarRadio': {
         const created = await repository.createRadio(item.op.input, idem);
         tempIds.radio[item.op.tempId] = created.id;
-        await saveTempIdMaps(tempIds);
+        await saveTempIdMaps(sessionScope, tempIds);
         return { ok: true, tempId: item.op.tempId, realId: created.id };
       }
       case 'editarRadio': {
@@ -173,20 +203,22 @@ async function dispatchOnce(item: StoredQueueItem): Promise<DispatchOk | Dispatc
       }
       case 'abrirOsRadio': {
         const radioId = item.op.input.radioId !== undefined ? resolveId('radio', item.op.input.radioId) : undefined;
-        await repository.createManutencaoRadio({ ...item.op.input, radioId }, idem);
+        const created = await repository.createManutencaoRadio({ ...item.op.input, radioId }, idem);
+        tempIds.osRadio[item.op.tempId] = created.id;
+        await saveTempIdMaps(sessionScope, tempIds);
         return { ok: true };
       }
       case 'alterarStatusOs': {
-        await repository.updateManutencaoStatus(item.op.manutencaoId, item.op.status, idem);
+        await repository.updateManutencaoStatus(resolveId('os', item.op.manutencaoId), item.op.status, idem);
         return { ok: true };
       }
       case 'alterarStatusOsRadio': {
-        await repository.updateManutencaoRadioStatus(item.op.manutencaoRadioId, item.op.status, item.op.insumoIds, idem);
+        await repository.updateManutencaoRadioStatus(resolveId('osRadio', item.op.manutencaoRadioId), item.op.status, item.op.insumoIds, idem);
         return { ok: true };
       }
     }
   } catch (err) {
-    if (err instanceof ApiClientError && err.status === 0) {
+    if (err instanceof ApiClientError && (err.status === 0 || err.status === 401 || err.status >= 500)) {
       return { ok: false, network: true };
     }
     const message = err instanceof ApiClientError ? err.message : 'Erro inesperado ao sincronizar.';
@@ -194,60 +226,78 @@ async function dispatchOnce(item: StoredQueueItem): Promise<DispatchOk | Dispatc
   }
 }
 
-/** Processa a fila em ordem (FIFO) até esvaziar, travar num item bloqueado
- * (erro definitivo do servidor) ou perder a rede de novo. Operações
- * dependentes de um id temporário (ex.: abrir OS de um equipamento criado
- * offline) resolvem naturalmente porque a criação sempre é enfileirada
- * antes — processar estritamente em ordem garante que o mapeamento já
- * exista quando chegar a vez do item dependente. */
-export async function flush(): Promise<void> {
-  if (flushing) return;
+/** Preserva a ordem das operações que afetam o mesmo registro. */
+export function flush(): Promise<void> {
+  if (activeFlush) return activeFlush;
+  if (!scope) return Promise.resolve();
+  activeFlush = processQueue(scope).finally(() => { activeFlush = null; });
+  return activeFlush;
+}
+
+async function processQueue(sessionScope: string): Promise<void> {
   flushing = true;
   notify();
   let syncedCount = 0;
 
   try {
-    while (queue.length > 0) {
-      const item = queue[0];
-      if (item.blocked) break;
+    for (const item of [...queue]) {
+      if (scope !== sessionScope) break;
+      const index = queue.indexOf(item);
+      if (index < 0 || item.blocked || pendingWrites.has(item.id)) continue;
+      const previous = queue.slice(0, index);
+      if (previous.some(({ op }) => operationsOverlap(op, item.op))) continue;
 
-      const result = await dispatchOnce(item);
+      const result = await dispatchOnce(sessionScope, item);
       if (result.ok) {
-        queue.shift();
+        queue = queue.filter((entry) => entry !== item);
         syncedCount += 1;
-        await saveQueue(queue);
+        await persistQueue(sessionScope);
       } else if (result.network) {
         item.attempts += 1;
         item.lastError = 'Sem conexão com o servidor.';
-        await saveQueue(queue);
+        await persistQueue(sessionScope);
         break;
       } else {
         item.blocked = true;
         item.lastError = result.message;
-        await saveQueue(queue);
-        break;
+        await persistQueue(sessionScope);
       }
     }
   } finally {
     flushing = false;
     clearTimerIfIdle();
     notify();
-    if (syncedCount > 0) notifyProgress();
+    if (scope === sessionScope && syncedCount > 0) notifyProgress();
   }
 }
 
-export const retryNow = flush;
+export async function retryNow(): Promise<void> {
+  const sessionScope = scope;
+  await activeFlush;
+  if (!sessionScope || scope !== sessionScope) return;
+  for (const item of queue) item.blocked = false;
+  await persistQueue(sessionScope);
+  if (scope === sessionScope) await flush();
+}
 
-/** Enfileira uma operação e devolve o item imediatamente (o chamador usa
- * `tempId`, quando presente, para montar o objeto otimista exibido na UI
- * antes da sincronização real acontecer). */
-export function enqueue(op: QueuedOperation): StoredQueueItem {
-  const item: StoredQueueItem = { id: generateUuid(), createdAt: new Date().toISOString(), attempts: 0, op };
+export async function enqueue(op: QueuedOperation, id = generateUuid()): Promise<void> {
+  const sessionScope = scope;
+  if (!sessionScope) throw new Error('Sessão offline indisponível.');
+  const item: StoredQueueItem = { id, createdAt: new Date().toISOString(), attempts: 0, op };
+  pendingWrites.add(id);
   queue.push(item);
+  try {
+    await persistQueue(sessionScope);
+  } catch {
+    queue = queue.filter((entry) => entry !== item);
+    throw new Error('Não foi possível salvar a operação neste dispositivo.');
+  } finally {
+    pendingWrites.delete(id);
+  }
+  if (scope !== sessionScope) throw new Error('A sessão foi alterada.');
   ensureTimer();
   notify();
-  void saveQueue(queue).then(() => flush());
-  return item;
+  void flush();
 }
 
 /** Remove um item travado (erro definitivo) da fila a pedido do usuário.
@@ -258,18 +308,47 @@ export function enqueue(op: QueuedOperation): StoredQueueItem {
  * servidor (o objeto otimista correspondente não veio de lá, então some
  * sozinho da lista atualizada). */
 export async function discardItem(id: string): Promise<void> {
+  const sessionScope = scope;
+  await activeFlush;
+  if (!sessionScope || scope !== sessionScope) return;
   const idx = queue.findIndex((i) => i.id === id);
   if (idx === -1) return;
   const [removed] = queue.splice(idx, 1);
 
   const tempId = 'tempId' in removed.op ? removed.op.tempId : undefined;
   if (tempId !== undefined) {
-    queue = queue.filter((i) => !dependsOnTempId(i.op, tempId));
+    const discardedIds = new Set([tempId]);
+    queue = queue.filter(({ op }) => {
+      if (![...discardedIds].some((id) => dependsOnTempId(op, id))) return true;
+      if ('tempId' in op) discardedIds.add(op.tempId);
+      return false;
+    });
   }
 
-  await saveQueue(queue);
+  await persistQueue(sessionScope);
   clearTimerIfIdle();
   notify();
+  void flush();
+}
+
+function operationResources(op: QueuedOperation): string[] {
+  if ('equipamentoId' in op) return ['equipamento/' + op.equipamentoId];
+  if ('termoId' in op) return ['termo/' + op.termoId];
+  if ('radioId' in op) return ['radio/' + op.radioId];
+  switch (op.kind) {
+    case 'criarEquipamento': return ['equipamento/' + op.tempId];
+    case 'criarRadio': return ['radio/' + op.tempId];
+    case 'criarTermo': return ['termo/' + op.tempId, ...(op.input.equipamentoIds ?? [op.input.equipamentoId]).map((id) => 'equipamento/' + id)];
+    case 'abrirOs': return ['equipamento/' + op.input.equipamentoId, 'os/' + op.tempId];
+    case 'abrirOsRadio': return ['radio/' + op.input.radioId, 'osRadio/' + op.tempId];
+    case 'alterarStatusOs': return ['os/' + op.manutencaoId];
+    case 'alterarStatusOsRadio': return ['osRadio/' + op.manutencaoRadioId];
+  }
+}
+
+function operationsOverlap(first: QueuedOperation, second: QueuedOperation): boolean {
+  const resources = operationResources(first);
+  return operationResources(second).some((resource) => resources.includes(resource));
 }
 
 /** Cancela uma criação ainda não sincronizada (usado quando o usuário exclui,
@@ -286,8 +365,9 @@ function dependsOnTempId(op: QueuedOperation, tempId: number): boolean {
     case 'editarEquipamento':
     case 'excluirEquipamento':
       return op.equipamentoId === tempId;
-    case 'abrirOs':
     case 'criarTermo':
+      return op.input.equipamentoIds?.includes(tempId) || op.input.equipamentoId === tempId;
+    case 'abrirOs':
       return op.input.equipamentoId === tempId;
     case 'alternarAssinaturaTermo':
     case 'alternarDevolucaoTermo':
@@ -298,6 +378,10 @@ function dependsOnTempId(op: QueuedOperation, tempId: number): boolean {
       return op.radioId === tempId;
     case 'abrirOsRadio':
       return op.input.radioId === tempId;
+    case 'alterarStatusOs':
+      return op.manutencaoId === tempId;
+    case 'alterarStatusOsRadio':
+      return op.manutencaoRadioId === tempId;
     default:
       return false;
   }

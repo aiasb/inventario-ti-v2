@@ -1,3 +1,6 @@
+import { sendCsv } from '../utils/csv.js';
+import { formatDateBR } from '../utils/formatDate.js';
+import { idempotentHandler } from '../middleware/idempotency.js';
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -6,7 +9,7 @@ import { query } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notFound, badRequest } from '../utils/errors.js';
 import { parsePagination, buildSort, paginatedResponse } from '../utils/pagination.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requirePermission, requireEmpresa } from '../middleware/auth.js';
 import { config } from '../config.js';
 
 const router = Router();
@@ -82,6 +85,45 @@ const SORT_COLUMNS = {
   updatedAt: 'e.updated_at',
 };
 
+function buildEquipamentosFilters(input) {
+  const { status, tipoId, setorId, q, serial, modelo, usuario } = input;
+  const conditions = ['e.deleted_at IS NULL'];
+  const params = [];
+
+  if (status) {
+    params.push(status);
+    conditions.push(`e.status = $${params.length}`);
+  }
+  if (tipoId) {
+    params.push(tipoId);
+    conditions.push(`e.tipo_id = $${params.length}`);
+  }
+  if (setorId) {
+    params.push(setorId);
+    conditions.push(`e.setor_id = $${params.length}`);
+  }
+  if (serial) {
+    params.push(`%${serial}%`);
+    conditions.push(`e.serial ILIKE $${params.length}`);
+  }
+  if (modelo) {
+    params.push(`%${modelo}%`);
+    conditions.push(`e.modelo ILIKE $${params.length}`);
+  }
+  if (usuario) {
+    params.push(`%${usuario}%`);
+    conditions.push(`resp.nome ILIKE $${params.length}`);
+  }
+  if (q) {
+    params.push(`%${q}%`);
+    const idx = params.length;
+    conditions.push(
+      `(e.serial ILIKE $${idx} OR e.modelo ILIKE $${idx} OR e.hostname ILIKE $${idx} OR resp.nome ILIKE $${idx})`
+    );
+  }
+  return { where: `WHERE ${conditions.join(' AND ')}`, params };
+}
+
 /**
  * @openapi
  * /equipamentos:
@@ -126,48 +168,12 @@ const SORT_COLUMNS = {
 router.get(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'ver'),
   asyncHandler(async (req, res) => {
-    const { status, tipoId, setorId, q, serial, modelo, usuario } = req.query;
     const { page, limit, offset } = parsePagination(req.query);
-    const orderBy = buildSort(req.query, SORT_COLUMNS, 'e.updated_at DESC'.split(' ')[0]);
-
-    const conditions = ['e.deleted_at IS NULL'];
-    const params = [];
-
-    if (status) {
-      params.push(status);
-      conditions.push(`e.status = $${params.length}`);
-    }
-    if (tipoId) {
-      params.push(tipoId);
-      conditions.push(`e.tipo_id = $${params.length}`);
-    }
-    if (setorId) {
-      params.push(setorId);
-      conditions.push(`e.setor_id = $${params.length}`);
-    }
-    if (serial) {
-      params.push(`%${serial}%`);
-      conditions.push(`e.serial ILIKE $${params.length}`);
-    }
-    if (modelo) {
-      params.push(`%${modelo}%`);
-      conditions.push(`e.modelo ILIKE $${params.length}`);
-    }
-    if (usuario) {
-      params.push(`%${usuario}%`);
-      conditions.push(`resp.nome ILIKE $${params.length}`);
-    }
-    if (q) {
-      params.push(`%${q}%`);
-      const idx = params.length;
-      conditions.push(
-        `(e.serial ILIKE $${idx} OR e.modelo ILIKE $${idx} OR e.hostname ILIKE $${idx} OR resp.nome ILIKE $${idx})`
-      );
-    }
-
-    const where = `WHERE ${conditions.join(' AND ')}`;
+    const orderBy = buildSort(req.query, SORT_COLUMNS, 'e.updated_at');
+    const { where, params } = buildEquipamentosFilters(req.query);
     const { rows: countRows } = await query(
       `SELECT COUNT(*) FROM equipamentos e LEFT JOIN responsaveis resp ON resp.id = e.responsavel_id ${where}`,
       params
@@ -176,11 +182,26 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, e.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 
     res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));
+  })
+);
+
+router.get('/export/csv', requireAuth, requireEmpresa('ti'), requirePermission('inventario', 'ver'),
+  asyncHandler(async (req, res) => {
+    const orderBy = buildSort(req.query, SORT_COLUMNS, 'e.updated_at');
+    const { where, params } = buildEquipamentosFilters(req.query);
+    const { rows } = await query(`${BASE_SELECT} ${where} ORDER BY ${orderBy}, e.id`, params);
+    sendCsv(res, 'inventario-ti-usina-cacu.csv',
+      ['Serial', 'Tipo', 'Modelo', 'Hostname', 'IMEI', 'Usu?rio', 'Setor', 'Status', 'Garantia'],
+      rows.map(mapRow).map((e) => [
+        e.serial, e.tipo?.nome, e.modelo, e.hostname, e.imei, e.usuarioResponsavel,
+        e.setor?.nome, e.status, formatDateBR(e.dataGarantia),
+      ])
+    );
   })
 );
 
@@ -202,6 +223,7 @@ router.get(
 router.get(
   '/sync',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'ver'),
   asyncHandler(async (req, res) => {
     const { updated_since: updatedSince } = req.query;
@@ -230,6 +252,7 @@ router.get(
 router.get(
   '/serial/:serial',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE e.serial = $1 AND e.deleted_at IS NULL`, [req.params.serial]);
@@ -252,6 +275,7 @@ router.get(
 router.get(
   '/hostname/:hostname',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE e.hostname = $1 AND e.deleted_at IS NULL`, [
@@ -276,6 +300,7 @@ router.get(
 router.get(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'ver'),
   asyncHandler(async (req, res) => {
     const { rows } = await query(`${BASE_SELECT} WHERE e.id = $1 AND e.deleted_at IS NULL`, [req.params.id]);
@@ -313,8 +338,9 @@ function validateEquipamentoBody(body, { partial = false } = {}) {
 router.post(
   '/',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'criar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     validateEquipamentoBody(req.body);
     const {
       tipoId, modelo, serial, hostname, imei, setorId, fornecedorId,
@@ -353,8 +379,9 @@ router.post(
 router.put(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const existing = await query(
       `SELECT id, status, responsavel_id FROM equipamentos WHERE id = $1 AND deleted_at IS NULL`,
       [req.params.id]
@@ -408,8 +435,9 @@ router.put(
 router.patch(
   '/bulk',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { ids, status, setorId } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) throw badRequest('Informe a lista de IDs (ids).');
 
@@ -459,6 +487,7 @@ router.patch(
 router.post(
   '/:id/foto',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'editar'),
   upload.single('foto'),
   asyncHandler(async (req, res) => {
@@ -482,8 +511,9 @@ router.post(
 router.delete(
   '/:id',
   requireAuth,
+  requireEmpresa('ti'),
   requirePermission('inventario', 'excluir'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const result = await query(`UPDATE equipamentos SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [
       req.params.id,
     ]);

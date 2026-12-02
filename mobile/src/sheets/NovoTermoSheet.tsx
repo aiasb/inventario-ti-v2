@@ -25,7 +25,7 @@ export function NovoTermoSheet({
 }) {
   const { equipamentos, responsaveis, termoModelos, criarTermo } = useAppData();
   const { showToast } = useToast();
-  const [selecionado, setSelecionado] = useState<Equipamento | null>(equipamento ?? null);
+  const [selecionados, setSelecionados] = useState<Equipamento[]>(equipamento ? [equipamento] : []);
   const [colaborador, setColaborador] = useState('');
   const [cargo, setCargo] = useState('');
   const [responsavelNome, setResponsavelNome] = useState(NENHUM);
@@ -41,7 +41,7 @@ export function NovoTermoSheet({
 
   useEffect(() => {
     if (!visible) return;
-    setSelecionado(equipamento ?? null);
+    setSelecionados(equipamento ? [equipamento] : []);
     setColaborador(equipamento?.responsavel?.nome || '');
     setCargo('');
     setResponsavelNome(NENHUM);
@@ -49,9 +49,19 @@ export function NovoTermoSheet({
     setObservacoes('');
   }, [visible, equipamento]);
 
+  function handleAddEquipamento(item: Equipamento | null) {
+    if (!item) return;
+    if (selecionados.some((x) => x.id === item.id)) return;
+    setSelecionados((prev) => [...prev, item]);
+  }
+
+  function handleRemoveEquipamento(id: number) {
+    setSelecionados((prev) => prev.filter((x) => x.id !== id));
+  }
+
   async function handleSave() {
-    if (!selecionado) {
-      showToast('Selecione um equipamento.');
+    if (!selecionados.length) {
+      showToast('Selecione ao menos um equipamento.');
       return;
     }
     if (!colaborador.trim()) {
@@ -63,7 +73,7 @@ export function NovoTermoSheet({
       const responsavel = responsaveis.find((r) => r.nome === responsavelNome);
       const modelo = termoModelos.find((m) => m.nome === modeloNome);
       const termo = await criarTermo({
-        equipamentoId: selecionado.id,
+        equipamentoIds: selecionados.map((e) => e.id),
         colaborador,
         cargo,
         responsavelId: responsavel?.id ?? null,
@@ -71,16 +81,16 @@ export function NovoTermoSheet({
         observacoes,
       });
       onClose();
-      showToast(`${termo.numero} criado para ${selecionado.serial}.`);
+      showToast(`${termo.numero} criado para ${selecionados.length} equipamento(s).`);
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} heightPercent={0.85}>
+    <BottomSheet visible={visible} onClose={onClose} heightPercent={0.88}>
       <View style={styles.headerRow}>
-        <Text style={styles.title}>Gerar termo</Text>
+        <Text style={styles.title}>Gerar termo de responsabilidade</Text>
         {equipamento && (
           <View style={styles.patBadge}>
             <Text style={styles.patText}>{equipamento.serial}</Text>
@@ -90,13 +100,29 @@ export function NovoTermoSheet({
 
       <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {!equipamento && (
-          <EquipamentoPickerField
-            label="Equipamento"
-            required
-            value={selecionado}
-            equipamentos={equipamentos}
-            onChange={setSelecionado}
-          />
+          <View style={{ marginBottom: spacing.md }}>
+            <EquipamentoPickerField
+              label="Adicionar equipamento"
+              value={null}
+              equipamentos={equipamentos}
+              onChange={handleAddEquipamento}
+            />
+            {selecionados.length > 0 && (
+              <View style={styles.selectedList}>
+                <Text style={styles.selectedTitle}>Equipamento(s) selecionado(s) ({selecionados.length}):</Text>
+                {selecionados.map((eq) => (
+                  <View key={eq.id} style={styles.selectedBadge}>
+                    <Text style={styles.selectedBadgeText}>
+                      {eq.tipo.nome} — {eq.serial} ({eq.modelo})
+                    </Text>
+                    <Pressable onPress={() => handleRemoveEquipamento(eq.id)} style={{ paddingLeft: 6 }}>
+                      <Text style={{ color: colors.danger, fontWeight: 'bold' }}>✕</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
         )}
 
         <FormField
@@ -184,8 +210,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   saveText: {
-    fontFamily: fonts.bodySemiBold,
+    fontFamily: fonts.bodyMedium,
     fontSize: 14,
     color: '#06210b',
+  },
+  selectedList: {
+    marginTop: spacing.xs,
+    gap: 6,
+  },
+  selectedTitle: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginBottom: 2,
+  },
+  selectedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  selectedBadgeText: {
+    fontFamily: fonts.bodyRegular,
+    fontSize: 13,
+    color: colors.text,
   },
 });

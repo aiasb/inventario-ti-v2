@@ -1,43 +1,43 @@
-import { query } from '../db.js';
+import { createHash } from 'node:crypto';
+import { query, transaction } from '../db.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-/**
- * Faz mutações repetidas com a mesma chave (header Idempotency-Key) retornarem
- * a resposta já gravada da primeira execução, em vez de rodar o handler de
- * novo. Necessário porque o app mobile reenvia operações de uma fila offline
- * sempre que a rede volta, e uma requisição pode ter sido processada com
- * sucesso no servidor mesmo que a resposta nunca tenha chegado ao cliente —
- * sem isso, o reenvio criaria um registro duplicado.
- */
-export function idempotency() {
-  return async (req, res, next) => {
-    const key = req.headers['idempotency-key'];
-    if (!key || !MUTATING_METHODS.has(req.method) || !UUID_RE.test(key)) return next();
-
-    try {
-      const { rows } = await query(
-        `SELECT status_code, response_body FROM idempotency_keys WHERE key = $1`,
-        [key]
-      );
-      if (rows[0]) {
-        return res.status(rows[0].status_code).json(rows[0].response_body);
+export function idempotentHandler(handler) {
+  return asyncHandler(async (req, res) => {
+    const key = req.get('Idempotency-Key');
+    if (key && !uuid.test(key)) return res.status(400).json({ error: { message: 'Idempotency-Key inválida.' } });
+    const actor = req.user.viaApiToken ? 'token/' + req.user.apiTokenId : 'usuario/' + req.user.id;
+    const hash = createHash('sha256').update(JSON.stringify(req.body ?? {})).digest('hex');
+    const result = await transaction(async () => {
+      let saved;
+      if (key) {
+        await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key.toLowerCase()]);
+        const { rows } = await query('SELECT * FROM idempotency_keys WHERE key = $1', [key]);
+        saved = rows[0];
       }
-    } catch (err) {
-      console.error('[idempotency] falha ao consultar chave:', err);
-      return next();
-    }
-
-    const originalJson = res.json.bind(res);
-    res.json = (body) => {
-      query(
-        `INSERT INTO idempotency_keys (key, method, path, status_code, response_body)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (key) DO NOTHING`,
-        [key, req.method, req.originalUrl, res.statusCode, JSON.stringify(body)]
-      ).catch((err) => console.error('[idempotency] falha ao gravar chave:', err));
-      return originalJson(body);
-    };
-    next();
-  };
+      if (saved) {
+        if (saved.actor !== actor || saved.method !== req.method || saved.path !== req.originalUrl || saved.request_hash !== hash) {
+          return { status: 409, body: { error: { message: 'Chave já utilizada em outra operação.' } } };
+        }
+        return { status: saved.status_code, body: saved.response_body };
+      }
+      const response = { status: 200, body: null };
+      const buffered = {
+        status(code) { response.status = code; return this; },
+        json(body) { response.body = body; },
+        send(body) { response.body = body ?? null; },
+      };
+      await handler(req, buffered);
+      if (key) await query(
+        'INSERT INTO idempotency_keys (key, actor, method, path, request_hash, status_code, response_body) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [key, actor, req.method, req.originalUrl, hash, response.status, JSON.stringify(response.body)]
+      );
+      return response;
+    });
+    res.status(result.status);
+    if (result.status === 204) return res.end();
+    res.json(result.body);
+  });
 }

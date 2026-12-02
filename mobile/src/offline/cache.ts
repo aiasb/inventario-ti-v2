@@ -2,6 +2,7 @@ import { loadJson, saveJson } from './storage';
 import {
   AreaGeo,
   Equipamento,
+  Fornecedor,
   Frota,
   Insumo,
   ManutencaoRadio,
@@ -20,6 +21,7 @@ export interface AppDataSnapshot {
   manutencoes: Manutencao[];
   responsaveis: Responsavel[];
   setores: Setor[];
+  fornecedores?: Fornecedor[];
   tiposEquipamento: TipoEquipamento[];
   termos: Termo[];
   termoModelos: TermoModelo[];
@@ -38,17 +40,21 @@ const KEY = 'snapshot';
  * abrir o app já com conteúdo quando não há rede disponível. Os campos de
  * Geotecnologia usam fallback `[]` porque um snapshot salvo antes dessas
  * chaves existirem não as teria. */
-export async function loadSnapshot(): Promise<AppDataSnapshot | null> {
-  const snap = await loadJson<Partial<AppDataSnapshot> | null>(KEY, null);
+export function offlineScope(serverUrl: string, userId: number) {
+  return 'v2/' + encodeURIComponent(serverUrl) + '/' + userId;
+}
+
+export async function loadSnapshot(scope: string): Promise<AppDataSnapshot | null> {
+  const snap = await loadJson<Partial<AppDataSnapshot> | null>(scope + '/' + KEY, null);
   if (!snap) return null;
   return {
-    equipamentos: [], manutencoes: [], responsaveis: [], setores: [], tiposEquipamento: [],
+    equipamentos: [], manutencoes: [], responsaveis: [], setores: [], fornecedores: [], tiposEquipamento: [],
     termos: [], termoModelos: [], radios: [], frotas: [], areasGeo: [], responsaveisGeo: [],
     manutencoesRadios: [], insumos: [], savedAt: '',
     ...snap,
   };
 }
 
-export async function saveSnapshot(snapshot: Omit<AppDataSnapshot, 'savedAt'>): Promise<void> {
-  await saveJson(KEY, { ...snapshot, savedAt: new Date().toISOString() });
+export async function saveSnapshot(scope: string, snapshot: Omit<AppDataSnapshot, 'savedAt'>): Promise<void> {
+  await saveJson(scope + '/' + KEY, { ...snapshot, savedAt: new Date().toISOString() });
 }

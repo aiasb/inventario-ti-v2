@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
 import { useEmpresa } from '../context/EmpresaContext.jsx';
-import { useFetch } from '../hooks/useApi.js';
+import { useFetch, useFetchAll } from '../hooks/useApi.js';
 import { FiltersBar } from '../components/FiltersBar.jsx';
 import { Sparkline } from '../components/Sparkline.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
@@ -145,12 +145,12 @@ function DashboardTI() {
   const [filters, setFilters] = useState({});
   const [tab, setTab] = useState('Visão geral');
 
-  const { data: equipData, loading } = useFetch('/equipamentos', { ...filters, limit: 500 });
-  const { data: manutData } = useFetch('/manutencoes', { limit: 300, sort: '-data' });
+  const { data: equipData, loading } = useFetchAll('/equipamentos', { ...filters, limit: 500 });
+  const { data: manutData } = useFetch('/manutencoes', { limit: 8, sort: '-data' });
+  const { data: manutResumo } = useFetch('/manutencoes/resumo-mensal');
 
   const equipamentos = equipData?.data || [];
-  const manutencoes = manutData?.data || [];
-  const ultimasOs = useMemo(() => manutencoes.slice(0, 8), [manutencoes]);
+  const ultimasOs = manutData?.data || [];
 
   const kpis = useMemo(() => {
     const total = equipamentos.length;
@@ -178,22 +178,10 @@ function DashboardTI() {
   const idadePorSetor = useMemo(() => groupAverageAge(equipamentos, (e) => e.setor?.nome), [equipamentos]);
   const porSetorQtd = useMemo(() => groupCount(equipamentos, (e) => e.setor?.nome), [equipamentos]);
 
-  const manutencoesPorMes = useMemo(() => {
-    const now = new Date();
-    const buckets = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      buckets.push({ label: MONTH_LABELS[d.getMonth()], key: monthKey(d), corretiva: 0, preventiva: 0 });
-    }
-    for (const m of manutencoes) {
-      if (!m.data) continue;
-      const bucket = buckets.find((b) => b.key === monthKey(new Date(m.data)));
-      if (!bucket) continue;
-      if (m.tipo === 'Corretiva') bucket.corretiva += 1;
-      else bucket.preventiva += 1;
-    }
-    return buckets;
-  }, [manutencoes]);
+  const manutencoesPorMes = (manutResumo?.data ?? []).map(({ mes, ...counts }) => ({
+    label: MONTH_LABELS[Number(mes.slice(5)) - 1], ...counts,
+  }));
+  const sparkManut = manutencoesPorMes.map(({ corretiva, preventiva }) => corretiva + preventiva);
 
   const comparacaoMensal = useMemo(() => {
     const now = new Date();
@@ -213,15 +201,15 @@ function DashboardTI() {
         anterior: contarNoMes(equipamentos, (e) => e.createdAt, chaveAnterior),
       },
       manutencoes: {
-        atual: contarNoMes(manutencoes, (m) => m.data, chaveAtual),
-        anterior: contarNoMes(manutencoes, (m) => m.data, chaveAnterior),
+        atual: sparkManut.at(-1) ?? 0,
+        anterior: sparkManut.at(-2) ?? 0,
       },
       garantias: {
         atual: contarNoMes(equipamentos, (e) => e.dataGarantia, chaveAtual),
         anterior: contarNoMes(equipamentos, (e) => e.dataGarantia, chaveAnterior),
       },
     };
-  }, [equipamentos, manutencoes]);
+  }, [equipamentos, sparkManut]);
 
   const garantiasProximas = useMemo(() => {
     return equipamentos
@@ -236,7 +224,6 @@ function DashboardTI() {
     let acc = 0;
     return buckets.map((v) => (acc += v));
   }, [equipamentos]);
-  const sparkManut = useMemo(() => monthBuckets(manutencoes, (m) => m.data), [manutencoes]);
   const sparkGarantias = useMemo(() => futureMonthBuckets(equipamentos, (e) => e.dataGarantia), [equipamentos]);
 
   return (

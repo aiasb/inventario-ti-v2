@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FormField } from './FormField';
 import { Feather } from '@expo/vector-icons';
 import { colors } from '../theme/colors';
 import { fonts } from '../theme/typography';
@@ -11,10 +12,15 @@ interface SelectFieldProps {
   options: string[];
   onChange: (value: string) => void;
   required?: boolean;
+  searchable?: boolean;
 }
 
-export function SelectField({ label, value, options, onChange, required }: SelectFieldProps) {
+export function SelectField({ label, value, options, onChange, required, searchable }: SelectFieldProps) {
   const [open, setOpen] = useState(false);
+
+  const [search, setSearch] = useState('');
+  const normalize = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const results = searchable ? options.filter((item) => normalize(item).includes(normalize(search.trim()))) : options;
 
   return (
     <View style={styles.wrap}>
@@ -22,8 +28,8 @@ export function SelectField({ label, value, options, onChange, required }: Selec
         {label}
         {required ? ' *' : ''}
       </Text>
-      <Pressable style={styles.field} onPress={() => setOpen(true)}>
-        <Text style={styles.value}>{value}</Text>
+      <Pressable style={styles.field} onPress={() => { setSearch(''); setOpen(true); }}>
+        <Text style={styles.value}>{value || (searchable ? 'Buscar...' : 'Selecione')}</Text>
         <Feather name="chevron-down" size={16} color={colors.textMuted} />
       </Pressable>
 
@@ -31,8 +37,13 @@ export function SelectField({ label, value, options, onChange, required }: Selec
         <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
           <View style={styles.optionsCard}>
             <Text style={styles.optionsTitle}>{label}</Text>
+            {searchable && (
+              <FormField label="Buscar" accessibilityLabel={`Buscar ${label}`} placeholder="Digite para buscar" value={search} onChangeText={setSearch} />
+            )}
             <FlatList
-              data={options}
+              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={<Text style={styles.optionText}>Nenhum resultado</Text>}
+              data={results}
               keyExtractor={(item) => item}
               style={{ maxHeight: 340 }}
               renderItem={({ item }) => (

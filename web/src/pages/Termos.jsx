@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { renderAsync } from 'docx-preview';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useFetch, useLookup } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { Drawer } from '../components/Drawer.jsx';
@@ -39,7 +39,7 @@ export function Termos() {
   const modelos = useLookup('/termo-modelos');
   const responsaveis = useLookup('/responsaveis');
   const activeTab = TABS.find((t) => t.key === tab);
-  const { data, loading, reload } = useFetch('/termos', { limit: 200, sort: '-data' });
+  const { data, loading, reload } = useFetchAll('/termos', { limit: 200, sort: '-data' });
   const termosTodos = data?.data || [];
   const termos = activeTab.assinado === undefined ? termosTodos : termosTodos.filter((t) => t.assinado === activeTab.assinado);
   const counts = {
@@ -503,7 +503,7 @@ function PrintView({ termo }) {
 
 function ModelosModal({ onClose }) {
   const { toast } = useToast();
-  const { data, loading, reload } = useFetch('/termo-modelos', { limit: 100, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/termo-modelos', { limit: 100, sort: 'nome' });
   const modelos = data?.data || [];
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyModeloForm());

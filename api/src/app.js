@@ -7,7 +7,10 @@ import swaggerUi from 'swagger-ui-express';
 import { config } from './config.js';
 import { swaggerSpec } from './swagger.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
-import { idempotency } from './middleware/idempotency.js';
+import { requireAuth, requireEmpresa, requirePermission } from './middleware/auth.js';
+import { asyncHandler } from './utils/asyncHandler.js';
+import { notFound } from './utils/errors.js';
+import { query } from './db.js';
 
 import authRoutes from './routes/auth.routes.js';
 import equipamentosRoutes from './routes/equipamentos.routes.js';
@@ -48,7 +51,22 @@ export function createApp() {
   app.use(express.json({ limit: '5mb' }));
   app.use(morgan('tiny'));
 
-  app.use('/uploads', express.static(path.resolve(config.uploadsDir)));
+  app.get('/uploads/:filename',
+    requireAuth, requireEmpresa('ti'), requirePermission('inventario', 'ver'),
+    asyncHandler(async (req, res, next) => {
+      const { filename } = req.params;
+      if (filename !== path.basename(filename) || filename.startsWith('.')) throw notFound('Foto');
+      const { rowCount } = await query(
+        'SELECT 1 FROM equipamentos WHERE foto_url = $1 AND deleted_at IS NULL',
+        ['/uploads/' + filename]
+      );
+      if (!rowCount) throw notFound('Foto');
+      res.set('Cache-Control', 'private, no-store');
+      res.sendFile(filename, { root: path.resolve(config.uploadsDir) }, (err) => {
+        if (err) next(err.status === 404 ? notFound('Foto') : err);
+      });
+    })
+  );
 
   app.get('/api/health', (req, res) => res.json({ status: 'ok', service: 'inventario-ti-api' }));
 
@@ -56,7 +74,6 @@ export function createApp() {
   app.get('/api/docs.json', (req, res) => res.json(swaggerSpec));
 
   const v1 = express.Router();
-  v1.use(idempotency());
   v1.use('/auth', authRoutes);
   v1.use('/equipamentos', equipamentosRoutes);
   v1.use('/manutencoes', manutencoesRoutes);

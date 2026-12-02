@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch } from '../hooks/useApi.js';
+import { useFetchAll, useFetch } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -10,6 +10,7 @@ import { formatDateTime, initials } from '../utils/format.js';
 const TABS = [
   { key: 'usuarios', label: 'Usuários' },
   { key: 'perfis', label: 'Perfis de acesso' },
+  { key: 'tokens', label: 'Tokens de API' },
 ];
 
 const MODULOS = [
@@ -48,7 +49,7 @@ export function Acessos() {
           </div>
         ))}
       </div>
-      {activeTab === 'usuarios' ? <UsuariosTab /> : <PerfisTab />}
+      {activeTab === 'usuarios' ? <UsuariosTab /> : activeTab === 'perfis' ? <PerfisTab /> : <TokensTab />}
     </div>
   );
 }
@@ -65,7 +66,7 @@ function UsuariosTab() {
   const [saving, setSaving] = useState(false);
   const [tempSenha, setTempSenha] = useState(null);
 
-  const { data, loading, reload } = useFetch('/usuarios', { limit: 100, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/usuarios', { limit: 100, sort: 'nome' });
   const usuarios = data?.data || [];
   const { data: perfisData } = useFetch('/perfis', {});
   const perfis = perfisData?.data || [];
@@ -499,6 +500,169 @@ function PerfisTab() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function TokensTab() {
+  const { toast } = useToast();
+  const [showForm, setShowForm] = useState(false);
+  const [nome, setNome] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [createdToken, setCreatedToken] = useState(null);
+
+  const { data, loading, reload } = useFetch('/api-tokens', {});
+  const tokens = data?.data || [];
+
+  async function handleCreate(e) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await api.post('/api-tokens', { nome });
+      setCreatedToken(res.token);
+      toast('Token de API gerado com sucesso.');
+      setShowForm(false);
+      setNome('');
+      reload();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRevoke(id) {
+    try {
+      await api.patch(`/api-tokens/${id}/revoke`, {});
+      toast('Token revogado.');
+      reload();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  async function handleDelete(id) {
+    try {
+      await api.delete(`/api-tokens/${id}`);
+      toast('Token excluído.');
+      reload();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-16">
+        <div>
+          <p className="text-secondary" style={{ fontSize: 14 }}>
+            Tokens de API para autenticação externa e integração de dispositivos móveis / rotinas de automação.
+          </p>
+        </div>
+        <button className="btn btn-primary" onClick={() => { setNome(''); setShowForm(true); }}>
+          <Icon name="plus" size={15} /> Gerar novo token
+        </button>
+      </div>
+
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Nome / Descrição</th>
+              <th>Prefixo</th>
+              <th>Status</th>
+              <th>Criado em</th>
+              <th>Último uso</th>
+              <th style={{ width: 140 }}>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr><td colSpan={6} style={{ textAlign: 'center' }}>Carregando…</td></tr>
+            ) : tokens.length === 0 ? (
+              <tr><td colSpan={6} style={{ textAlign: 'center' }}>Nenhum token de API gerado.</td></tr>
+            ) : (
+              tokens.map((t) => (
+                <tr key={t.id}>
+                  <td><strong>{t.nome}</strong></td>
+                  <td className="mono">{t.tokenPrefix}…</td>
+                  <td>
+                    <span className={`badge ${t.revoked ? 'badge-danger' : 'badge-success'}`}>
+                      {t.revoked ? 'Revogado' : 'Ativo'}
+                    </span>
+                  </td>
+                  <td>{formatDateTime(t.createdAt)}</td>
+                  <td>{t.ultimoUso ? formatDateTime(t.ultimoUso) : 'Nunca usado'}</td>
+                  <td>
+                    <div className="flex gap-8">
+                      {!t.revoked && (
+                        <button className="btn btn-ghost btn-sm" title="Revogar token" onClick={() => handleRevoke(t.id)}>
+                          Revogar
+                        </button>
+                      )}
+                      <button className="btn btn-ghost btn-sm text-danger" title="Excluir token" onClick={() => handleDelete(t.id)}>
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {showForm && (
+        <Modal title="Gerar token de API" onClose={() => setShowForm(false)}>
+          <form onSubmit={handleCreate}>
+            <div className="field full mb-16">
+              <label>Nome / Finalidade do Token *</label>
+              <input
+                className="input"
+                required
+                placeholder="Ex.: Integração App Coletor / Automação Python"
+                value={nome}
+                onChange={(e) => setNome(e.target.value)}
+              />
+            </div>
+            <div className="modal-footer" style={{ padding: '18px 0 0', border: 'none' }}>
+              <button type="button" className="btn" onClick={() => setShowForm(false)}>Cancelar</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>
+                {saving ? 'Gerando…' : 'Gerar token'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {createdToken && (
+        <Modal title="Token de API gerado com sucesso" onClose={() => setCreatedToken(null)}>
+          <p style={{ fontSize: 14, marginBottom: 12, color: 'var(--text-secondary)' }}>
+            Copie a chave do token abaixo agora. <strong>Ela não será exibida novamente!</strong>
+          </p>
+          <div className="field full mb-16">
+            <textarea
+              className="input mono"
+              readOnly
+              rows={3}
+              value={createdToken}
+              style={{ fontSize: 13, background: 'rgba(0,0,0,0.2)', color: 'var(--accent)' }}
+            />
+          </div>
+          <div className="modal-footer" style={{ padding: '18px 0 0', border: 'none' }}>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                navigator.clipboard.writeText(createdToken);
+                toast('Token copiado para a área de transferência.');
+                setCreatedToken(null);
+              }}
+            >
+              Copiar token e fechar
+            </button>
+          </div>
         </Modal>
       )}
     </div>

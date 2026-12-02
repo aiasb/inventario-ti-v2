@@ -57,7 +57,7 @@ export function simpleCrudRouter({ table, columns, snakeToCamel, searchColumn = 
 
       params.push(limit, offset);
       const { rows } = await query(
-        `SELECT ${cols.join(', ')} FROM ${table} ${where} ORDER BY ${searchColumn} ASC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        `SELECT ${cols.join(', ')} FROM ${table} ${where} ORDER BY ${searchColumn} ASC, id LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
       res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));

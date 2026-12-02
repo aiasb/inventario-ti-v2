@@ -29,6 +29,18 @@ function describeOp(op: QueuedOperation): { title: string; subtitle: string } {
       return { title: 'Assinatura de termo', subtitle: op.assinado ? 'Marcar como assinado' : 'Marcar como pendente' };
     case 'alternarDevolucaoTermo':
       return { title: 'Devolução de termo', subtitle: op.devolvido ? 'Marcar como devolvido' : 'Desfazer devolução' };
+    case 'excluirEquipamento':
+      return { title: 'Excluir equipamento', subtitle: '#' + op.equipamentoId };
+    case 'criarRadio':
+      return { title: 'Cadastrar rádio', subtitle: '' };
+    case 'editarRadio':
+    case 'excluirRadio':
+      return { title: op.kind === 'editarRadio' ? 'Editar rádio' : 'Excluir rádio', subtitle: '#' + op.radioId };
+    case 'abrirOsRadio':
+      return { title: 'Abrir OS de rádio', subtitle: '' };
+    case 'alterarStatusOs':
+    case 'alterarStatusOsRadio':
+      return { title: 'Alterar status da OS', subtitle: op.status };
     case 'excluirTermo':
       return { title: 'Exclusão de termo', subtitle: `Termo #${op.termoId}` };
   }
@@ -47,6 +59,8 @@ export function SincronizacaoScreen() {
     setRetrying(true);
     try {
       await retryNow();
+    } catch {
+      showToast('Não foi possível reprocessar as pendências.');
     } finally {
       setRetrying(false);
     }
@@ -58,6 +72,8 @@ export function SincronizacaoScreen() {
       await discardItem(item.id);
       await refresh();
       showToast('Pendência descartada.');
+    } catch {
+      showToast('Não foi possível concluir o descarte.');
     } finally {
       setDiscardingId(null);
     }
@@ -106,7 +122,7 @@ export function SincronizacaoScreen() {
 
       <Text style={styles.helpText}>
         Ações feitas sem conexão ficam guardadas aqui e são enviadas automaticamente assim que a rede voltar. Itens com
-        erro precisam da sua atenção — descarte para corrigir e refazer, ou aguarde uma nova tentativa.
+        erro precisam da sua atenção. Use o botão de sincronizar para tentar de novo ou descarte e refaça a operação.
       </Text>
 
       <FlatList

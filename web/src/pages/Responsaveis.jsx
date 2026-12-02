@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch, useLookup } from '../hooks/useApi.js';
+import { useFetchAll, useLookup } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -18,7 +18,7 @@ export function Responsaveis() {
   const [saving, setSaving] = useState(false);
 
   const setores = useLookup('/setores');
-  const { data, loading, reload } = useFetch('/responsaveis', { limit: 200, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/responsaveis', { limit: 200, sort: 'nome' });
   const responsaveis = data?.data || [];
 
   usePageHeader({

@@ -1,3 +1,5 @@
+import { idempotentHandler } from '../middleware/idempotency.js';
+import { sendCsv } from '../utils/csv.js';
 import { Router } from 'express';
 import { query } from '../db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -6,8 +8,12 @@ import { parsePagination, buildSort, paginatedResponse } from '../utils/paginati
 import { requireAuth, requirePermission, requireEmpresa } from '../middleware/auth.js';
 import { formatDateBR } from '../utils/formatDate.js';
 import { renderTabularPdf } from '../utils/relatoriosPdf.js';
+import { resumoMensalManutencoes } from '../utils/manutencoesResumo.js';
 
 const router = Router();
+
+router.get('/resumo-mensal', requireAuth, requireEmpresa('geotecnologia'), requirePermission('manutencoesRadios', 'ver'),
+  asyncHandler(async (req, res) => res.json({ data: await resumoMensalManutencoes(true) })));
 
 const JOINS = `
   FROM manutencoes_radios m
@@ -55,6 +61,7 @@ const SORT_COLUMNS = {
 };
 
 async function nextOsNumber() {
+  await query('SELECT pg_advisory_xact_lock(82103, 2)');
   const { rows } = await query(
     `SELECT os FROM manutencoes_radios ORDER BY id DESC LIMIT 1`
   );
@@ -127,10 +134,28 @@ router.get(
 
     params.push(limit, offset);
     const { rows } = await query(
-      `${BASE_SELECT} ${where} ORDER BY ${orderBy} LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `${BASE_SELECT} ${where} ORDER BY ${orderBy}, m.id LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     res.json(paginatedResponse({ data: rows.map(mapRow), total, page, limit }));
+  })
+);
+
+router.get(
+  '/export/csv',
+  requireAuth,
+  requireEmpresa('geotecnologia'),
+  requirePermission('manutencoesRadios', 'ver'),
+  asyncHandler(async (req, res) => {
+    const { conditions, params } = buildManutencaoFilters(req.query);
+    const { rows } = await query(`${BASE_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY m.data DESC, m.id`, params);
+    sendCsv(res, 'relatorio-manutencoes-radios.csv',
+      ['OS', 'Rádio/Frota', 'Defeito', 'Tipo', 'Técnico', 'Data', 'Status', 'Insumos'],
+      rows.map(mapRow).map((m) => [
+        m.os, m.radio?.numeroSerie ?? (m.frota ? `Frota ${m.frota.numero}` : ''), m.titulo, m.tipo,
+        m.tecnico, formatDateBR(m.data), m.status, m.insumos.map((i) => i.nome).join('; '),
+      ])
+    );
   })
 );
 
@@ -185,7 +210,7 @@ router.post(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'criar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { radioId, frotaId, titulo, tipo, tecnico, custo, descricao, data, status } = req.body;
     if ((!radioId && !frotaId) || !titulo || !tipo) {
       throw badRequest('Campos obrigatórios: radioId ou frotaId, titulo (defeito), tipo.');
@@ -208,7 +233,7 @@ router.put(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const existing = await query(`SELECT id FROM manutencoes_radios WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (!existing.rows[0]) throw notFound('Manutenção');
 
@@ -238,7 +263,7 @@ router.patch(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'editar'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const { status, insumoIds } = req.body;
     if (!['Aberta', 'Em andamento', 'Concluida'].includes(status)) throw badRequest('Status inválido.');
 
@@ -281,7 +306,7 @@ router.delete(
   requireAuth,
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'excluir'),
-  asyncHandler(async (req, res) => {
+  idempotentHandler(async (req, res) => {
     const result = await query(`UPDATE manutencoes_radios SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
     if (result.rowCount === 0) throw notFound('Manutenção');
     res.status(204).send();

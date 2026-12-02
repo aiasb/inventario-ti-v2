@@ -1,40 +1,31 @@
 const API_BASE = '/api/v1';
 
-let accessToken = localStorage.getItem('iti_access_token') || null;
-let refreshToken = localStorage.getItem('iti_refresh_token') || null;
+let accessToken = null;
+localStorage.removeItem('iti_access_token');
+localStorage.removeItem('iti_refresh_token');
+const webSessionHeader = { 'X-Inventario-Session': 'web' };
 let refreshPromise = null;
 let onUnauthorized = null;
 
 export function setTokens(tokens) {
   accessToken = tokens.accessToken ?? accessToken;
-  refreshToken = tokens.refreshToken ?? refreshToken;
-  if (accessToken) localStorage.setItem('iti_access_token', accessToken);
-  if (refreshToken) localStorage.setItem('iti_refresh_token', refreshToken);
 }
 
 export function clearTokens() {
   accessToken = null;
-  refreshToken = null;
-  localStorage.removeItem('iti_access_token');
-  localStorage.removeItem('iti_refresh_token');
-}
-
-export function getAccessToken() {
-  return accessToken;
 }
 
 export function setUnauthorizedHandler(fn) {
   onUnauthorized = fn;
 }
 
-async function doRefresh() {
-  if (!refreshToken) throw new Error('sem refresh token');
+export async function doRefresh() {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_BASE}/auth/refresh`, {
+    const renew = () => fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    })
+      headers: webSessionHeader,
+    });
+    refreshPromise = (navigator.locks ? navigator.locks.request('inventario-refresh', renew) : renew())
       .then(async (res) => {
         if (!res.ok) throw new Error('refresh falhou');
         const data = await res.json();
@@ -48,8 +39,20 @@ async function doRefresh() {
   return refreshPromise;
 }
 
+export async function endSession() {
+  try {
+    await refreshPromise;
+  } catch {
+    // Mesmo se a renovação falhar, peça ao servidor para limpar o cookie.
+  }
+  const response = await fetch(`${API_BASE}/auth/logout`, { method: 'POST', headers: webSessionHeader });
+  if (!response.ok) throw new Error('Não foi possível encerrar a sessão.');
+  clearTokens();
+}
+
 async function request(path, { method = 'GET', body, headers = {}, isForm = false, retry = true } = {}) {
   const finalHeaders = { ...headers };
+  if (path === '/auth/login') Object.assign(finalHeaders, webSessionHeader);
   if (!isForm) finalHeaders['Content-Type'] = 'application/json';
   if (accessToken) finalHeaders['Authorization'] = `Bearer ${accessToken}`;
 
@@ -59,7 +62,7 @@ async function request(path, { method = 'GET', body, headers = {}, isForm = fals
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
 
-  if (res.status === 401 && retry && refreshToken && !path.startsWith('/auth/')) {
+  if (res.status === 401 && retry && !path.startsWith('/auth/')) {
     try {
       await doRefresh();
       return request(path, { method, body, headers, isForm, retry: false });
@@ -100,10 +103,14 @@ export class ApiClientError extends Error {
   }
 }
 
-async function fetchBlob(path) {
+async function fetchBlob(path, retry = true) {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
   });
+  if (res.status === 401 && retry) {
+    await doRefresh();
+    return fetchBlob(path, false);
+  }
   if (!res.ok) {
     let message = 'Não foi possível carregar o arquivo.';
     try {

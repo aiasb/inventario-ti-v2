@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { usePageHeader } from '../context/HeaderContext.jsx';
-import { useFetch } from '../hooks/useApi.js';
+import { useFetchAll } from '../hooks/useApi.js';
 import { api } from '../api/client.js';
 import { Modal } from '../components/Modal.jsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.jsx';
@@ -22,7 +22,7 @@ export function Colaboradores() {
   const [departamentoFiltro, setDepartamentoFiltro] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(null);
 
-  const { data, loading, reload } = useFetch('/colaboradores', { limit: 300, sort: 'nome' });
+  const { data, loading, reload } = useFetchAll('/colaboradores', { limit: 300, sort: 'nome' });
   const colaboradores = data?.data || [];
 
   const departamentos = useMemo(() => {

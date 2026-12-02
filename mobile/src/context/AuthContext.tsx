@@ -12,6 +12,8 @@ import {
   setUnauthorizedHandler,
 } from '../api/client';
 import { Empresa, ModulePermission } from '../types/models';
+import { offlineScope } from '../offline/cache';
+import { init as startSync, stop as stopSync } from '../offline/syncEngine';
 
 const CACHED_USER_KEY = '@inventario/cachedUsuario';
 
@@ -48,13 +50,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
 
   const logout = useCallback(async () => {
+    await stopSync();
     await clearTokens();
     await AsyncStorage.removeItem(CACHED_USER_KEY);
     setUsuario(null);
   }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUsuario(null));
+    setUnauthorizedHandler(() => {
+      void stopSync();
+      setUsuario(null);
+    });
     return () => setUnauthorizedHandler(null);
   }, []);
 
@@ -68,6 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const data = await api.get<{ usuario: Usuario }>('/auth/me');
+        await startSync(offlineScope(getApiBaseUrl(), data.usuario.id));
         setUsuario(data.usuario);
         await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(data.usuario));
       } catch (err) {
@@ -77,7 +84,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // token persistido continua válido e será revalidado assim que
           // alguma chamada à API for possível).
           const cached = await AsyncStorage.getItem(CACHED_USER_KEY);
-          if (cached) setUsuario(JSON.parse(cached));
+          if (cached) {
+            const user: Usuario = JSON.parse(cached);
+            await startSync(offlineScope(getApiBaseUrl(), user.id));
+            setUsuario(user);
+          }
         } else {
           await clearTokens();
         }
@@ -93,14 +104,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       senha,
     });
     await setTokens(data);
+    await startSync(offlineScope(getApiBaseUrl(), data.usuario.id));
     setUsuario(data.usuario);
     await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(data.usuario));
   }, []);
 
   const updateServerUrl = useCallback(async (url: string) => {
+    await logout();
     await setApiBaseUrl(url);
     setServerUrl(getApiBaseUrl());
-  }, []);
+  }, [logout]);
 
   const podeVer = useCallback((modulo: string) => !usuario?.permissoes || usuario.permissoes[modulo]?.podeVer !== false, [usuario]);
   const podeCriar = useCallback((modulo: string) => !!usuario?.permissoes?.[modulo]?.podeCriar, [usuario]);

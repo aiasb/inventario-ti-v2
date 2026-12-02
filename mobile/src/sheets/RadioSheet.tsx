@@ -9,6 +9,7 @@ import { radius, spacing, touchTarget } from '../theme/spacing';
 import { useAppData } from '../context/AppDataContext';
 import { useSheet } from '../context/SheetContext';
 import { useToast } from '../context/ToastContext';
+import { repository } from '../data/repository';
 import { TipoRadio } from '../types/models';
 
 const SEM_RESPONSAVEL = 'Nenhum (fica em estoque)';
@@ -36,7 +37,6 @@ function emptyState() {
     idDigital: '',
     idAnalogico: '',
     tipoNome: SEM_TIPO,
-    codigo: '',
     colaboradorResponsavel: '',
     frotaNome: SEM_FROTA,
     areaNome: SEM_AREA,
@@ -44,6 +44,14 @@ function emptyState() {
     dataAquisicao: '',
     observacoes: '',
   };
+}
+
+function areaLabel(area: { sigla: string | null; nome: string }): string {
+  return [area.sigla, area.nome].filter(Boolean).join(' · ');
+}
+
+function catalogOptions(nomes: string[], atual: string): string[] {
+  return [...new Set(['', ...nomes, atual])];
 }
 
 const DATE_RE = /^\d{2}-\d{2}-\d{4}$/;
@@ -60,6 +68,25 @@ export function RadioSheet() {
   const [form, setForm] = useState(emptyState());
   const [saving, setSaving] = useState(false);
 
+  const [modelos, setModelos] = useState<string[]>([]);
+  const [colaboradores, setColaboradores] = useState<string[]>([]);
+  const [catalogError, setCatalogError] = useState('');
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    setCatalogError('');
+    void Promise.allSettled([repository.listModelosRadio(), repository.listColaboradores()]).then(([modelosResult, colaboradoresResult]) => {
+      if (!active) return;
+      if (modelosResult.status === 'fulfilled') setModelos(modelosResult.value.map((item) => item.nome));
+      if (colaboradoresResult.status === 'fulfilled') setColaboradores(colaboradoresResult.value.map((item) => item.nome));
+      if (modelosResult.status === 'rejected' || colaboradoresResult.status === 'rejected') {
+        setCatalogError('Alguns cadastros estão indisponíveis.');
+      }
+    });
+    return () => { active = false; };
+  }, [visible]);
+
   useEffect(() => {
     if (!visible) return;
     if (editing) {
@@ -69,10 +96,9 @@ export function RadioSheet() {
         idDigital: editing.idDigital || '',
         idAnalogico: editing.idAnalogico || '',
         tipoNome: editing.tipo ? TIPO_LABELS[editing.tipo] : SEM_TIPO,
-        codigo: editing.codigo || '',
         colaboradorResponsavel: editing.colaboradorResponsavel || '',
         frotaNome: editing.frota ? `${editing.frota.numero} · ${editing.frota.nome}` : SEM_FROTA,
-        areaNome: editing.area?.nome || SEM_AREA,
+        areaNome: editing.area ? areaLabel(editing.area) : SEM_AREA,
         responsavelNome: editing.responsavel?.nome || SEM_RESPONSAVEL,
         dataAquisicao: toDateInput(editing.dataAquisicao),
         observacoes: editing.observacoes || '',
@@ -83,8 +109,16 @@ export function RadioSheet() {
   }, [visible, editing]);
 
   const frotaOptions = [SEM_FROTA, ...frotas.map((f) => `${f.numero} · ${f.nome}`)];
-  const areaOptions = [SEM_AREA, ...areasGeo.map((a) => a.nome)];
+  const areaOptions = [SEM_AREA, ...areasGeo.map(areaLabel)];
   const responsavelOptions = [SEM_RESPONSAVEL, ...responsaveisGeo.map((r) => r.nome)];
+
+  const area = areasGeo.find((a) => areaLabel(a) === form.areaNome)
+    ?? (editing?.area && areaLabel(editing.area) === form.areaNome ? editing.area : null);
+  const tipo: TipoRadio | null = form.tipoNome === TIPO_LABELS.Movel ? 'Movel' : form.tipoNome === TIPO_LABELS.Portatil ? 'Portatil' : null;
+  const idDigital = form.idDigital.trim();
+  const sigla = area?.sigla?.trim() && tipo && idDigital
+    ? area.sigla.trim() + (tipo === 'Movel' ? 'm' : 'p') + idDigital
+    : '';
 
   function set<K extends keyof ReturnType<typeof emptyState>>(key: K, value: (typeof form)[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -101,20 +135,17 @@ export function RadioSheet() {
     }
 
     const frota = frotas.find((f) => `${f.numero} · ${f.nome}` === form.frotaNome);
-    const area = areasGeo.find((a) => a.nome === form.areaNome);
     const responsavel = responsaveisGeo.find((r) => r.nome === form.responsavelNome);
 
     setSaving(true);
     try {
-      const tipo = (Object.entries(TIPO_LABELS).find(([, label]) => label === form.tipoNome)?.[0] as TipoRadio | undefined) || null;
-
       const input = {
         numeroSerie: form.numeroSerie,
         modelo: form.modelo || null,
         idDigital: form.idDigital || null,
         idAnalogico: form.idAnalogico || null,
         tipo,
-        codigo: form.codigo || null,
+        codigo: editing?.codigo ?? null,
         colaboradorResponsavel: form.colaboradorResponsavel || null,
         frotaId: frota?.id || null,
         areaId: area?.id || null,
@@ -148,7 +179,8 @@ export function RadioSheet() {
 
       <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <FormField label="Número de série" required autoCapitalize="characters" value={form.numeroSerie} onChangeText={(v) => set('numeroSerie', v)} />
-        <FormField label="Modelo" placeholder="Ex.: Motorola DEP450" value={form.modelo} onChangeText={(v) => set('modelo', v)} />
+        <SelectField label="Modelo" value={form.modelo} options={catalogOptions(modelos, form.modelo)} onChange={(v) => set('modelo', v)} />
+        {!!catalogError && <Text accessibilityRole="alert">{catalogError}</Text>}
 
         <View style={styles.row2}>
           <View style={styles.col}>
@@ -160,23 +192,19 @@ export function RadioSheet() {
         </View>
 
         <SelectField label="Tipo" value={form.tipoNome} options={TIPO_OPTIONS} onChange={(v) => set('tipoNome', v)} />
-        <View style={styles.row2}>
-          <View style={styles.col}>
-            <FormField label="Código (ID do rádio)" placeholder="Ex.: m3108" value={form.codigo} onChangeText={(v) => set('codigo', v)} />
-          </View>
-          <View style={styles.col}>
-            <FormField label="Colaborador Responsável" value={form.colaboradorResponsavel} onChangeText={(v) => set('colaboradorResponsavel', v)} />
-          </View>
-        </View>
+        <SelectField searchable label="Colaborador responsável" value={form.colaboradorResponsavel}
+          options={catalogOptions(colaboradores, form.colaboradorResponsavel)} onChange={(v) => set('colaboradorResponsavel', v)} />
 
-        <SelectField label="Frota" value={form.frotaNome} options={frotaOptions} onChange={(v) => set('frotaNome', v)} />
-        <SelectField label="Área" value={form.areaNome} options={areaOptions} onChange={(v) => set('areaNome', v)} />
-        <SelectField
+        <SelectField searchable label="Frota" value={form.frotaNome} options={frotaOptions} onChange={(v) => set('frotaNome', v)} />
+        <SelectField searchable label="Área" value={form.areaNome} options={areaOptions} onChange={(v) => set('areaNome', v)} />
+        <SelectField searchable
           label="Responsável (vazio = fica em estoque)"
           value={form.responsavelNome}
           options={responsavelOptions}
           onChange={(v) => set('responsavelNome', v)}
         />
+
+        <FormField label="Sigla" value={sigla} editable={false} />
 
         <FormField
           label="Data de aquisição"
