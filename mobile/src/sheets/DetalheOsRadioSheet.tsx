@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BottomSheet } from '../components/BottomSheet';
 import { colors, withAlpha } from '../theme/colors';
 import { fonts } from '../theme/typography';
@@ -22,7 +22,7 @@ function Campo({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export function DetalheOsRadioSheet({ visible, onClose, item }: { visible: boolean; onClose: () => void; item: ManutencaoRadio | null }) {
+export function DetalheOsRadioSheet({ visible, onClose, item, onEdit }: { visible: boolean; onClose: () => void; item: ManutencaoRadio | null; onEdit?: () => void }) {
   const color = item ? statusManutencaoColor(item.status) : colors.textMuted;
 
   return (
@@ -52,6 +52,11 @@ export function DetalheOsRadioSheet({ visible, onClose, item }: { visible: boole
           <Campo label="Insumos utilizados">
             {item.insumos.length ? item.insumos.map((i) => i.nome).join(', ') : '—'}
           </Campo>
+          {onEdit && (
+            <Pressable style={styles.editBtn} onPress={onEdit}>
+              <Text style={styles.valor}>Editar OS</Text>
+            </Pressable>
+          )}
         </ScrollView>
       )}
     </BottomSheet>
@@ -59,6 +64,13 @@ export function DetalheOsRadioSheet({ visible, onClose, item }: { visible: boole
 }
 
 const styles = StyleSheet.create({
+  editBtn: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    padding: spacing.md,
+    alignItems: 'center',
+  },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',

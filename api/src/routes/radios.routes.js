@@ -241,12 +241,9 @@ router.get(
   })
 );
 
-function validateRadioBody(body, { partial = false } = {}) {
-  const required = ['numeroSerie'];
-  if (!partial) {
-    for (const field of required) {
-      if (!body[field]) throw badRequest(`Campo obrigatório ausente: ${field}`);
-    }
+function validateFrota(tipo, frotaId) {
+  if (tipo === 'Movel' && !frotaId) {
+    throw badRequest('Informe a frota para rádios móveis.');
   }
 }
 
@@ -256,11 +253,12 @@ router.post(
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'criar'),
   idempotentHandler(async (req, res) => {
-    validateRadioBody(req.body);
     const {
       numeroSerie, modelo, frotaId, areaId, responsavelId, status, dataAquisicao, observacoes,
       idDigital, idAnalogico, tipo, colaboradorResponsavel, codigo,
     } = req.body;
+    if (!numeroSerie) throw badRequest('Campo obrigatório ausente: numeroSerie');
+    validateFrota(tipo, frotaId);
 
     const { rows } = await query(
       `INSERT INTO radios
@@ -283,10 +281,13 @@ router.put(
   requireEmpresa('geotecnologia'),
   requirePermission('radios', 'editar'),
   idempotentHandler(async (req, res) => {
-    const existing = await query(`SELECT id FROM radios WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
-    if (!existing.rows[0]) throw notFound('Rádio');
-
-    validateRadioBody(req.body, { partial: true });
+    const { rows: [radio] } = await query(
+      `SELECT tipo, frota_id FROM radios WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+      [req.params.id]
+    );
+    if (!radio) throw notFound('Rádio');
+    const { tipo = radio.tipo, frotaId = radio.frota_id } = req.body;
+    if (req.body.tipo !== undefined || req.body.frotaId !== undefined) validateFrota(tipo, frotaId);
 
     const fields = {
       numeroSerie: 'numero_serie', modelo: 'modelo', frotaId: 'frota_id', areaId: 'area_id',
@@ -329,6 +330,13 @@ router.patch(
       sets.push(`status = $${params.length}`);
     }
     if (frotaId !== undefined) {
+      if (!frotaId) {
+        const { rows } = await query(
+          `SELECT tipo FROM radios WHERE id = ANY($1::int[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`,
+          [ids]
+        );
+        if (rows.some(({ tipo }) => tipo === 'Movel')) validateFrota('Movel', frotaId);
+      }
       params.push(frotaId || null);
       sets.push(`frota_id = $${params.length}`);
     }

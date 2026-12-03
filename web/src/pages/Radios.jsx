@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePageHeader } from '../context/HeaderContext.jsx';
 import { useFetch, useLookup } from '../hooks/useApi.js';
@@ -25,6 +25,8 @@ const COLUMNS = [
 ];
 
 function radioId(r) {
+  const siglaCompleta = siglaRadio(r.area, r.tipo, r.idDigital);
+  if (siglaCompleta) return siglaCompleta;
   const texto = `${r.area?.sigla || ''}${r.codigo || ''}`;
   return texto || '—';
 }
@@ -70,6 +72,7 @@ function useNomesAtivos(path, showForm) {
 }
 
 function BuscaCadastro({ label, value, onChange, options }) {
+  const inputId = useId();
   const [busca, setBusca] = useState(null);
   const selecionado = options.find((item) => String(item.value) === String(value));
   const normalizar = (texto) => texto.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
@@ -91,9 +94,8 @@ function BuscaCadastro({ label, value, onChange, options }) {
         setBusca(null);
       }
     }}>
-      <label>
-        {label}
-        <input className="input" autoComplete="off" placeholder="Buscar..."
+      <label htmlFor={inputId}>{label}</label>
+      <input id={inputId} className="input" autoComplete="off" placeholder="Buscar..."
           value={busca ?? selecionado?.label ?? ''}
           onFocus={() => setBusca('')} onClick={() => { if (busca === null) setBusca(''); }}
           onChange={(e) => setBusca(e.target.value)}
@@ -103,8 +105,7 @@ function BuscaCadastro({ label, value, onChange, options }) {
               if (resultados.length === 1) selecionar(resultados[0].value);
             }
           }}
-        />
-      </label>
+      />
       {busca !== null && (
         <div aria-label={label} role="group" style={{
           position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 2,
@@ -231,6 +232,10 @@ export function Radios() {
 
   async function handleSave(e) {
     e.preventDefault();
+    if (form.tipo === 'Movel' && !form.frotaId) {
+      toast('Informe a frota para rádios móveis.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const payload = { ...form, colaboradorResponsavel: form.colaboradorResponsavel || null,
@@ -402,7 +407,7 @@ export function Radios() {
 
       {showForm && (
         <Modal title={editingId ? 'Editar rádio' : 'Novo rádio'} onClose={() => setShowForm(false)}>
-          <form onSubmit={handleSave}>
+          <form className="radio-form" onSubmit={handleSave}>
             <div className="form-grid">
               <div className="field full">
                 <label>Número de série *</label>
@@ -438,7 +443,7 @@ export function Radios() {
                 <label>ID Analógico</label>
                 <input className="input" value={form.idAnalogico} onChange={(e) => setForm((f) => ({ ...f, idAnalogico: e.target.value }))} />
               </div>
-              <BuscaCadastro label="Frota" value={form.frotaId}
+              <BuscaCadastro label={form.tipo === 'Movel' ? 'Frota *' : 'Frota'} value={form.frotaId}
                 onChange={(value) => setForm((f) => ({ ...f, frotaId: value }))}
                 options={frotas.filter((f) => f.ativo || String(f.id) === String(form.frotaId)).map((f) => ({ value: f.id, label: f.numero + ' · ' + f.nome }))}
               />

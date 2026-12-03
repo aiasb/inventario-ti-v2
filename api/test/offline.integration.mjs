@@ -2,6 +2,107 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+test('exige técnico para iniciar a OS de rádio e preserva a designação', async () => {
+  const base = process.env.TEST_API_URL;
+  assert.ok(base, 'Defina TEST_API_URL para a API de teste');
+  let accessToken;
+  function request(path, method = 'GET', body) {
+    return fetch(base + path, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken && { Authorization: 'Bearer ' + accessToken }),
+      },
+      body: JSON.stringify(body),
+    });
+  }
+  const login = await request('/auth/login', 'POST', { email: 'rafael.almeida@usinacacu.com.br', senha: 'Usina@123' });
+  assert.equal(login.status, 200);
+  ({ accessToken } = await login.json());
+  const unique = randomUUID();
+  const nome = 'Técnico de teste ' + unique;
+  const tecnicoRes = await request('/tecnicos-geo', 'POST', { nome });
+  assert.equal(tecnicoRes.status, 201);
+  const { id: tecnicoId } = await tecnicoRes.json();
+  const radioRes = await request('/radios', 'POST', { numeroSerie: unique, tipo: 'Portatil' });
+  assert.equal(radioRes.status, 201);
+  const { id: radioId } = await radioRes.json();
+  let osId;
+  let osSemTecnicoId;
+  const insumosCriados = [];
+  try {
+    const list = await request('/manutencoes-radios/tecnicos');
+    assert.equal(list.status, 200);
+    assert.ok((await list.json()).data.some((item) => item.id === tecnicoId));
+    const payload = { radioId, tecnicoId, titulo: 'Teste de designação', tipo: 'Corretiva' };
+    const created = await request('/manutencoes-radios', 'POST', payload);
+    assert.equal(created.status, 201);
+    const os = await created.json();
+    osId = os.id;
+    assert.equal(os.tecnicoId, tecnicoId);
+    assert.equal(os.tecnico, nome);
+
+    const statusRoute = (id) => '/manutencoes-radios/' + id + '/status';
+    const iniciar = { status: 'Em andamento' };
+    assert.equal((await request(statusRoute(osId), 'PATCH', iniciar)).status, 200);
+    const semTecnico = { radioId, titulo: 'Teste de OS sem técnico', tipo: 'Corretiva' };
+    assert.equal((await request('/manutencoes-radios', 'POST', { ...semTecnico, ...iniciar })).status, 400);
+    const aberta = await request('/manutencoes-radios', 'POST', semTecnico);
+    assert.equal(aberta.status, 201);
+    const osAberta = await aberta.json();
+    osSemTecnicoId = osAberta.id;
+    assert.equal(osAberta.tecnico, null);
+    assert.equal((await request(statusRoute(osSemTecnicoId), 'PATCH', iniciar)).status, 400);
+    assert.equal((await request('/manutencoes-radios/' + osSemTecnicoId, 'PUT', iniciar)).status, 400);
+    const editOs = await request('/manutencoes-radios/' + osSemTecnicoId, 'PUT', { titulo: 'Defeito atualizado', descricao: 'Detalhes do teste' });
+    assert.equal(editOs.status, 200);
+    const osEditada = await editOs.json();
+    assert.equal(osEditada.titulo, 'Defeito atualizado');
+    assert.equal(osEditada.status, 'Aberta');
+    assert.equal(osEditada.tecnico, null);
+    const transicao = await request(statusRoute(osSemTecnicoId), 'PATCH', { ...iniciar, tecnicoId });
+    assert.equal(transicao.status, 200);
+    const osEmAndamento = await transicao.json();
+    assert.equal(osEmAndamento.status, 'Em andamento');
+    assert.equal(osEmAndamento.tecnicoId, tecnicoId);
+    assert.equal(osEmAndamento.tecnico, nome);
+    assert.equal((await request('/manutencoes-radios/' + osSemTecnicoId, 'PUT', { tecnicoId: null })).status, 400);
+
+    const concluir = { status: 'Concluida' };
+    assert.equal((await request('/manutencoes-radios', 'POST', { ...semTecnico, ...concluir })).status, 400);
+    assert.equal((await request('/manutencoes-radios/' + osSemTecnicoId, 'PUT', concluir)).status, 400);
+    assert.equal((await request(statusRoute(osSemTecnicoId), 'PATCH', concluir)).status, 400);
+    for (const item of ['primeiro', 'segundo']) {
+      const criado = await request('/insumos', 'POST', { nome: item + ' ' + unique });
+      assert.equal(criado.status, 201);
+      insumosCriados.push((await criado.json()).id);
+    }
+    const [primeiro, segundo] = insumosCriados;
+    const encerrada = await request(statusRoute(osSemTecnicoId), 'PATCH', { ...concluir, insumoIds: [primeiro] });
+    assert.equal(encerrada.status, 200);
+    assert.deepEqual((await encerrada.json()).insumos.map(({ id }) => id), [primeiro]);
+    assert.equal((await request(statusRoute(osSemTecnicoId), 'PATCH', iniciar)).status, 200);
+    assert.equal((await request(statusRoute(osSemTecnicoId), 'PATCH', concluir)).status, 400);
+    const reconcluida = await request(statusRoute(osSemTecnicoId), 'PATCH', { ...concluir, insumoIds: [segundo] });
+    assert.equal(reconcluida.status, 200);
+    assert.deepEqual((await reconcluida.json()).insumos.map(({ id }) => id), [segundo]);
+
+    const edit = await request('/tecnicos-geo/' + tecnicoId, 'PUT', { nome: nome + ' atualizado', ativo: false });
+    assert.equal(edit.status, 200);
+    const activeList = await request('/manutencoes-radios/tecnicos');
+    assert.ok(!(await activeList.json()).data.some((item) => item.id === tecnicoId));
+    assert.equal((await request('/manutencoes-radios', 'POST', payload)).status, 400);
+    const saved = await request('/manutencoes-radios/' + osId);
+    assert.equal((await saved.json()).tecnico, nome);
+  } finally {
+    if (osSemTecnicoId) await request('/manutencoes-radios/' + osSemTecnicoId, 'DELETE');
+    if (osId) await request('/manutencoes-radios/' + osId, 'DELETE');
+    await request('/radios/' + radioId, 'DELETE');
+    await request('/tecnicos-geo/' + tecnicoId, 'DELETE');
+    for (const id of insumosCriados) await request('/insumos/' + id, 'DELETE');
+  }
+});
+
 // Use somente com uma instalação de teste que tenha as contas de demonstração.
 test('autoriza a operação e grava uma única OS para dois envios simultâneos', async () => {
   const base = process.env.TEST_API_URL;

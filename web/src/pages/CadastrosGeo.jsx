@@ -57,6 +57,11 @@ const TABS = [
     columns: [{ key: 'nome', label: 'Nome' }],
   },
   {
+    key: 'tecnicos-geo', label: 'Técnicos',
+    fields: [{ name: 'nome', label: 'Nome', required: true, maxLength: 160 }],
+    columns: [{ key: 'nome', label: 'Nome' }],
+  },
+  {
     // Usadas na Gestão de Ocorrências (envio de rádios para reparo externo).
     key: 'transportadoras', label: 'Transportadoras',
     fields: [
@@ -106,7 +111,7 @@ export function CadastrosGeo() {
       </div>
       {tab.key === 'responsaveis' && <ResponsaveisTab />}
       {tab.key === 'modelos' && <ModelosTab />}
-      {tab.key !== 'responsaveis' && tab.key !== 'modelos' && <CadastroTable tab={tab} />}
+      {tab.key !== 'responsaveis' && tab.key !== 'modelos' && <CadastroTable key={tab.key} tab={tab} />}
     </div>
   );
 }
@@ -230,6 +235,7 @@ function CadastroTable({ tab }) {
                   <input
                     className="input"
                     required={f.required}
+                    maxLength={f.maxLength}
                     value={form[f.name] || ''}
                     onChange={(e) => setForm((prev) => ({ ...prev, [f.name]: e.target.value }))}
                   />

@@ -75,18 +75,22 @@ function tokenAllows(user, modulo, acao) {
 /**
  * Verifica, em tempo real, se o perfil do usuário autenticado tem a
  * permissão pedida para o módulo informado (tabela perfil_permissoes).
+ * Uma lista de ações permite o acesso quando ao menos uma delas é autorizada.
  * A checagem consulta o banco a cada requisição (em vez de embutir
  * as permissões no JWT) para que mudanças feitas na tela de Perfis de
  * acesso valham imediatamente, sem exigir novo login.
  */
 export const requirePermission = (modulo, acao) =>
   asyncHandler(async (req, res, next) => {
-    const column = ACAO_COLUMN[acao];
-    if (!req.user?.perfilId || !column || !tokenAllows(req.user, modulo, acao)) {
+    const actions = Array.isArray(acao) ? acao : [acao];
+    const columns = actions
+      .filter((action) => Object.hasOwn(ACAO_COLUMN, action) && tokenAllows(req.user, modulo, action))
+      .map((action) => ACAO_COLUMN[action]);
+    if (!req.user?.perfilId || columns.length === 0) {
       throw forbidden('Seu perfil não tem permissão para executar esta ação.');
     }
     const { rows } = await query(
-      `SELECT ${column} AS permitido FROM perfil_permissoes WHERE perfil_id = $1 AND modulo = $2`,
+      `SELECT (${columns.join(' OR ')}) AS permitido FROM perfil_permissoes WHERE perfil_id = $1 AND modulo = $2`,
       [req.user.perfilId, modulo]
     );
     if (!rows[0]?.permitido) {

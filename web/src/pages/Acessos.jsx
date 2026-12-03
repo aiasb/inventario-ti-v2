@@ -507,6 +507,11 @@ function PerfisTab() {
 }
 
 function TokensTab() {
+  usePageHeader({
+    breadcrumb: 'Configuração / Acessos',
+    title: 'Acessos',
+  });
+
   const { toast } = useToast();
   const [showForm, setShowForm] = useState(false);
   const [nome, setNome] = useState('');

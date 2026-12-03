@@ -10,7 +10,7 @@ import { useAppData } from '../context/AppDataContext';
 import { useSheet } from '../context/SheetContext';
 import { useToast } from '../context/ToastContext';
 import { repository } from '../data/repository';
-import { TipoRadio } from '../types/models';
+import { TipoRadio, radioSiglaCompleta } from '../types/models';
 
 const SEM_RESPONSAVEL = 'Nenhum (fica em estoque)';
 const SEM_FROTA = 'Sem frota';
@@ -116,17 +116,17 @@ export function RadioSheet() {
     ?? (editing?.area && areaLabel(editing.area) === form.areaNome ? editing.area : null);
   const tipo: TipoRadio | null = form.tipoNome === TIPO_LABELS.Movel ? 'Movel' : form.tipoNome === TIPO_LABELS.Portatil ? 'Portatil' : null;
   const idDigital = form.idDigital.trim();
-  const sigla = area?.sigla?.trim() && tipo && idDigital
-    ? area.sigla.trim() + (tipo === 'Movel' ? 'm' : 'p') + idDigital
-    : '';
+  const sigla = radioSiglaCompleta(area, tipo, idDigital);
 
   function set<K extends keyof ReturnType<typeof emptyState>>(key: K, value: (typeof form)[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
   async function handleSave() {
+    const frota = frotas.find((f) => `${f.numero} · ${f.nome}` === form.frotaNome);
     const missing: string[] = [];
     if (!form.numeroSerie.trim()) missing.push('Número de série');
+    if (tipo === 'Movel' && !frota) missing.push('Frota');
     if (form.dataAquisicao && !DATE_RE.test(form.dataAquisicao)) missing.push('Data de aquisição (DD-MM-AAAA)');
 
     if (missing.length > 0) {
@@ -134,7 +134,6 @@ export function RadioSheet() {
       return;
     }
 
-    const frota = frotas.find((f) => `${f.numero} · ${f.nome}` === form.frotaNome);
     const responsavel = responsaveisGeo.find((r) => r.nome === form.responsavelNome);
 
     setSaving(true);
@@ -195,7 +194,7 @@ export function RadioSheet() {
         <SelectField searchable label="Colaborador responsável" value={form.colaboradorResponsavel}
           options={catalogOptions(colaboradores, form.colaboradorResponsavel)} onChange={(v) => set('colaboradorResponsavel', v)} />
 
-        <SelectField searchable label="Frota" value={form.frotaNome} options={frotaOptions} onChange={(v) => set('frotaNome', v)} />
+        <SelectField searchable label={tipo === 'Movel' ? 'Frota *' : 'Frota'} value={form.frotaNome} options={frotaOptions} onChange={(v) => set('frotaNome', v)} />
         <SelectField searchable label="Área" value={form.areaNome} options={areaOptions} onChange={(v) => set('areaNome', v)} />
         <SelectField searchable
           label="Responsável (vazio = fica em estoque)"

@@ -21,9 +21,11 @@ import {
   StatusEquipamento,
   StatusManutencao,
   StatusOcorrencia,
+  TecnicoRadio,
   Termo,
   TermoModelo,
   TipoEquipamento,
+  TipoManutencao,
   TipoRadio,
   Transportadora,
   UsuarioAdmin,
@@ -116,6 +118,7 @@ export interface NovaManutencaoRadioInput {
   titulo: string;
   tipo: ManutencaoRadio['tipo'];
   tecnico?: string;
+  tecnicoId?: number;
 }
 
 function radioBody(input: NovoRadioInput) {
@@ -417,13 +420,39 @@ class RemoteRepository {
         titulo: input.titulo.trim(),
         tipo: input.tipo,
         tecnico: input.tecnico?.trim() || null,
+        tecnicoId: input.tecnicoId,
       },
       idemHeaders(idempotencyKey)
     );
   }
 
-  async updateManutencaoRadioStatus(id: number, status: StatusManutencao, insumoIds?: number[], idempotencyKey?: string): Promise<ManutencaoRadio> {
-    return api.patch<ManutencaoRadio>(`/manutencoes-radios/${id}/status`, { status, insumoIds }, idemHeaders(idempotencyKey));
+  async listTecnicosRadio(): Promise<TecnicoRadio[]> {
+    const result = await api.get<{ data: TecnicoRadio[] }>('/manutencoes-radios/tecnicos');
+    return result.data;
+  }
+
+  async listCadastroTecnicosRadio(): Promise<(TecnicoRadio & { ativo: boolean })[]> {
+    return listPages('/tecnicos-geo?limit=200');
+  }
+
+  async createTecnicoRadio(input: { nome: string }): Promise<TecnicoRadio> {
+    return api.post<TecnicoRadio>('/tecnicos-geo', input);
+  }
+
+  async updateTecnicoRadio(id: number, input: Partial<{ nome: string; ativo: boolean }>): Promise<TecnicoRadio> {
+    return api.put<TecnicoRadio>(`/tecnicos-geo/${id}`, input);
+  }
+
+  async deleteTecnicoRadio(id: number): Promise<void> {
+    await api.delete(`/tecnicos-geo/${id}`);
+  }
+
+  async updateManutencaoRadio(id: number, input: { titulo: string; tipo: TipoManutencao; descricao: string | null; tecnicoId?: number | null }): Promise<ManutencaoRadio> {
+    return api.put<ManutencaoRadio>(`/manutencoes-radios/${id}`, input);
+  }
+
+  async updateManutencaoRadioStatus(id: number, status: StatusManutencao, insumoIds?: number[], idempotencyKey?: string, tecnicoId?: number): Promise<ManutencaoRadio> {
+    return api.patch<ManutencaoRadio>(`/manutencoes-radios/${id}/status`, { status, insumoIds, tecnicoId }, idemHeaders(idempotencyKey));
   }
 
   // ---- Geotecnologia: Frotas --------------------------------------------------

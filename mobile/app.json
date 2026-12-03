@@ -2,7 +2,7 @@
   "expo": {
     "name": "Inventário TI · Usina Caçu",
     "slug": "inventario-ti-usina-cacu",
-    "version": "1.0.0",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "br.com.usinacacu.inventarioti",
-      "versionCode": 1,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#0a0d10",
         "foregroundImage": "./assets/android-icon-foreground.png",

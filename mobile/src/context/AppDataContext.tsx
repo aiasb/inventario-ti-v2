@@ -25,6 +25,7 @@ import {
   ResponsavelGeo,
   Setor,
   StatusManutencao,
+  TecnicoRadio,
   Termo,
   TermoModelo,
   TipoEquipamento,
@@ -78,7 +79,7 @@ interface AppDataContextValue {
   editarRadio: (id: number, input: EditarRadioInput) => Promise<Radio>;
   excluirRadio: (id: number) => Promise<void>;
   abrirOsRadio: (input: NovaManutencaoRadioInput) => Promise<ManutencaoRadio>;
-  alterarStatusOsRadio: (id: number, status: StatusManutencao, insumoIds?: number[]) => Promise<ManutencaoRadio>;
+  alterarStatusOsRadio: (id: number, status: StatusManutencao, insumoIds?: number[], tecnico?: TecnicoRadio) => Promise<ManutencaoRadio>;
 }
 
 const AppDataContext = createContext<AppDataContextValue | null>(null);
@@ -732,25 +733,33 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const alterarStatusOsRadio = useCallback(
-    async (id: number, status: StatusManutencao, insumoIds?: number[]) => {
+    async (id: number, status: StatusManutencao, insumoIds?: number[], tecnico?: TecnicoRadio) => {
       if (id < 0) {
         showToast('Aguarde a sincronização desta OS antes de alterar o status.');
         return manutencoesRadios.find((m) => m.id === id)!;
       }
       const operationId = generateUuid();
       try {
-        const updated = await repository.updateManutencaoRadioStatus(id, status, insumoIds, operationId);
+        const updated = await repository.updateManutencaoRadioStatus(id, status, insumoIds, operationId, tecnico?.id);
         await refresh();
         return updated;
       } catch (err) {
         if (!isNetworkError(err)) throw err;
-        await enqueue({ kind: 'alterarStatusOsRadio', manutencaoRadioId: id, status, insumoIds }, operationId);
-        setManutencoesRadios((prev) => prev.map((m) => (m.id === id ? { ...m, status, pendingSync: true } : m)));
+        await enqueue({ kind: 'alterarStatusOsRadio', manutencaoRadioId: id, status, insumoIds, tecnicoId: tecnico?.id }, operationId);
+        setManutencoesRadios((prev) => prev.map((m) => {
+          if (m.id !== id) return m;
+          const utilizados = status === 'Concluida' && insumoIds
+            ? insumoIds.map((insumoId) =>
+              m.insumos.find((item) => item.id === insumoId) ?? insumos.find((item) => item.id === insumoId))
+              .filter((item) => item !== undefined)
+            : m.insumos;
+          return { ...m, status, insumos: utilizados, tecnico: tecnico?.nome ?? m.tecnico, pendingSync: true };
+        }));
         showToast('Sem conexão — a alteração será enviada automaticamente quando a rede voltar.');
         return manutencoesRadios.find((m) => m.id === id)!;
       }
     },
-    [refresh, showToast, manutencoesRadios]
+    [refresh, showToast, manutencoesRadios, insumos]
   );
 
   const getEquipamento = useCallback((id: number) => equipamentos.find((e) => e.id === id), [equipamentos]);

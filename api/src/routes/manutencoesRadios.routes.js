@@ -15,6 +15,15 @@ const router = Router();
 router.get('/resumo-mensal', requireAuth, requireEmpresa('geotecnologia'), requirePermission('manutencoesRadios', 'ver'),
   asyncHandler(async (req, res) => res.json({ data: await resumoMensalManutencoes(true) })));
 
+router.get('/tecnicos', requireAuth, requireEmpresa('geotecnologia'), requirePermission('manutencoesRadios', ['criar', 'editar']),
+  asyncHandler(async (req, res) => {
+    const { rows } = await query(
+      'SELECT id, nome FROM tecnicos_geo WHERE ativo AND deleted_at IS NULL ORDER BY nome, id'
+    );
+    res.json({ data: rows });
+  })
+);
+
 const JOINS = `
   FROM manutencoes_radios m
   LEFT JOIN radios r ON r.id = m.radio_id
@@ -22,7 +31,7 @@ const JOINS = `
 `;
 
 const BASE_SELECT = `
-  SELECT m.id, m.os, m.titulo, m.tipo, m.tecnico, m.custo, m.descricao, m.data, m.status,
+  SELECT m.id, m.os, m.titulo, m.tipo, m.tecnico, m.tecnico_id, m.custo, m.descricao, m.data, m.status,
          m.created_at, m.updated_at,
          r.id AS radio_id, r.numero_serie, r.modelo,
          fr.id AS frota_id, fr.numero AS frota_numero, fr.nome AS frota_nome,
@@ -43,6 +52,7 @@ function mapRow(r) {
     titulo: r.titulo,
     tipo: r.tipo,
     tecnico: r.tecnico,
+    tecnicoId: r.tecnico_id,
     custo: r.custo !== null ? Number(r.custo) : null,
     descricao: r.descricao,
     data: r.data,
@@ -68,6 +78,24 @@ async function nextOsNumber() {
   const last = rows[0]?.os;
   const n = last ? parseInt(last.replace('OSR-', ''), 10) + 1 : 1;
   return `OSR-${String(n).padStart(4, '0')}`;
+}
+
+async function buscarTecnicoAtivo(id) {
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+    throw badRequest('Selecione um técnico válido.');
+  }
+  const { rows: [tecnico] } = await query(
+    'SELECT id, nome FROM tecnicos_geo WHERE id = $1 AND ativo AND deleted_at IS NULL FOR SHARE',
+    [id]
+  );
+  if (!tecnico) throw badRequest('O técnico selecionado não está disponível.');
+  return tecnico;
+}
+
+function validarTecnicoResponsavel(status, tecnico) {
+  if (status === 'Em andamento' && (typeof tecnico !== 'string' || !tecnico.trim())) {
+    throw badRequest('Informe o técnico responsável para mover a OS para Em andamento.');
+  }
 }
 
 function buildManutencaoFilters(qs) {
@@ -211,17 +239,22 @@ router.post(
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'criar'),
   idempotentHandler(async (req, res) => {
-    const { radioId, frotaId, titulo, tipo, tecnico, custo, descricao, data, status } = req.body;
+    const { radioId, frotaId, titulo, tipo, tecnico, tecnicoId, custo, descricao, data, status } = req.body;
     if ((!radioId && !frotaId) || !titulo || !tipo) {
       throw badRequest('Campos obrigatórios: radioId ou frotaId, titulo (defeito), tipo.');
     }
+    if (status === 'Concluida') throw badRequest('Abra a OS antes de concluí-la e informe os insumos utilizados.');
 
+    const designado = tecnicoId == null ? null : await buscarTecnicoAtivo(tecnicoId);
+    const tecnicoNome = tecnicoId === undefined ? tecnico || null : designado?.nome ?? null;
+    validarTecnicoResponsavel(status, tecnicoNome);
     // O(s) insumo(s) usado(s) só são escolhidos no fechamento da OS (ver PATCH /:id/status).
     const os = await nextOsNumber();
     const { rows } = await query(
-      `INSERT INTO manutencoes_radios (os, radio_id, frota_id, titulo, tipo, tecnico, custo, descricao, data, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,CURRENT_DATE),COALESCE($10,'Aberta')) RETURNING id`,
-      [os, radioId || null, frotaId || null, titulo, tipo, tecnico || null, custo || 0, descricao || null, data || null, status || null]
+      `INSERT INTO manutencoes_radios (os, radio_id, frota_id, titulo, tipo, tecnico, tecnico_id, custo, descricao, data, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,CURRENT_DATE),COALESCE($11,'Aberta')) RETURNING id`,
+      [os, radioId || null, frotaId || null, titulo, tipo, tecnicoNome, designado?.id ?? null,
+        custo || 0, descricao || null, data || null, status || null]
     );
     const { rows: created } = await query(`${BASE_SELECT} WHERE m.id = $1`, [rows[0].id]);
     res.status(201).json(mapRow(created[0]));
@@ -234,18 +267,36 @@ router.put(
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'editar'),
   idempotentHandler(async (req, res) => {
-    const existing = await query(`SELECT id FROM manutencoes_radios WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
-    if (!existing.rows[0]) throw notFound('Manutenção');
+    const { rows: [existing] } = await query(
+      'SELECT status, tecnico FROM manutencoes_radios WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [req.params.id]
+    );
+    if (!existing) throw notFound('Manutenção');
 
+    const body = { ...req.body };
+    if (body.status === 'Concluida' && existing.status !== body.status) {
+      throw badRequest('Use a ação de concluir a OS para informar os insumos utilizados.');
+    }
+    if (body.tecnicoId !== undefined) {
+      const designado = body.tecnicoId === null ? null : await buscarTecnicoAtivo(body.tecnicoId);
+      body.tecnicoId = designado?.id ?? null;
+      body.tecnico = designado?.nome ?? null;
+    } else if (body.tecnico !== undefined && (body.tecnico || null) !== existing.tecnico) {
+      body.tecnicoId = null;
+    }
+    if (body.status !== undefined || body.tecnico !== undefined) {
+      const tecnico = body.tecnico === undefined ? existing.tecnico : body.tecnico;
+      validarTecnicoResponsavel(body.status ?? existing.status, tecnico);
+    }
     const fields = {
-      titulo: 'titulo', tipo: 'tipo', tecnico: 'tecnico', custo: 'custo',
+      titulo: 'titulo', tipo: 'tipo', tecnico: 'tecnico', tecnicoId: 'tecnico_id', custo: 'custo',
       descricao: 'descricao', data: 'data', status: 'status', radioId: 'radio_id', frotaId: 'frota_id',
     };
     const sets = [];
     const params = [];
     for (const [key, column] of Object.entries(fields)) {
-      if (req.body[key] !== undefined) {
-        params.push(req.body[key] === '' ? null : req.body[key]);
+      if (body[key] !== undefined) {
+        params.push(body[key] === '' ? null : body[key]);
         sets.push(`${column} = $${params.length}`);
       }
     }
@@ -264,36 +315,51 @@ router.patch(
   requireEmpresa('geotecnologia'),
   requirePermission('manutencoesRadios', 'editar'),
   idempotentHandler(async (req, res) => {
-    const { status, insumoIds } = req.body;
+    const { status, insumoIds, tecnicoId } = req.body;
     if (!['Aberta', 'Em andamento', 'Concluida'].includes(status)) throw badRequest('Status inválido.');
 
-    const existing = await query(`SELECT id FROM manutencoes_radios WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
-    if (!existing.rows[0]) throw notFound('Manutenção');
-
-    const { rows: linkedRows } = await query(
-      `SELECT insumo_id FROM manutencoes_radios_insumos WHERE manutencao_radio_id = $1`,
+    const { rows: [existing] } = await query(
+      'SELECT tecnico FROM manutencoes_radios WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
     );
+    if (!existing) throw notFound('Manutenção');
+    const designado = status === 'Em andamento' && tecnicoId != null ? await buscarTecnicoAtivo(tecnicoId) : null;
+    validarTecnicoResponsavel(status, designado?.nome ?? existing.tecnico);
 
-    if (status === 'Concluida' && linkedRows.length === 0) {
-      const ids = Array.isArray(insumoIds) ? [...new Set(insumoIds)] : [];
-      if (ids.length === 0) throw badRequest('Informe ao menos um insumo utilizado para concluir a OS.');
+    if (status === 'Concluida') {
+      const ids = Array.isArray(insumoIds)
+        ? [...new Set(insumoIds.map((id) => typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id))]
+        : [];
+      if (!ids.length) throw badRequest('Informe ao menos um insumo utilizado para concluir a OS.');
+      if (ids.some((id) => !Number.isInteger(id) || id < 1 || id > 2147483647)) throw badRequest('Insumo inválido.');
       const { rows: validRows } = await query(
-        `SELECT id FROM insumos WHERE id = ANY($1::int[]) AND deleted_at IS NULL`,
-        [ids]
+        `SELECT i.id FROM insumos i
+         WHERE i.id = ANY($1::int[]) AND (
+           (i.ativo AND i.deleted_at IS NULL) OR EXISTS (
+             SELECT 1 FROM manutencoes_radios_insumos mri
+             WHERE mri.insumo_id = i.id AND mri.manutencao_radio_id = $2
+           )
+         )`,
+        [ids, req.params.id]
       );
       if (validRows.length !== ids.length) throw badRequest('Insumo inválido.');
-      for (const insumoId of ids) {
-        await query(
-          `INSERT INTO manutencoes_radios_insumos (manutencao_radio_id, insumo_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-          [req.params.id, insumoId]
-        );
-      }
+      await query(
+        `DELETE FROM manutencoes_radios_insumos
+         WHERE manutencao_radio_id = $1 AND NOT (insumo_id = ANY($2::int[]))`,
+        [req.params.id, ids]
+      );
+      await query(
+        `INSERT INTO manutencoes_radios_insumos (manutencao_radio_id, insumo_id)
+         SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING`,
+        [req.params.id, ids]
+      );
     }
 
     const result = await query(
-      `UPDATE manutencoes_radios SET status = $1 WHERE id = $2 AND deleted_at IS NULL`,
-      [status, req.params.id]
+      `UPDATE manutencoes_radios
+       SET status = $1, tecnico_id = COALESCE($3, tecnico_id), tecnico = COALESCE($4, tecnico)
+       WHERE id = $2 AND deleted_at IS NULL`,
+      [status, req.params.id, designado?.id ?? null, designado?.nome ?? null]
     );
     if (result.rowCount === 0) throw notFound('Manutenção');
     const { rows } = await query(`${BASE_SELECT} WHERE m.id = $1`, [req.params.id]);

@@ -18,7 +18,7 @@ import { requireAuth, requirePermission, requireAnyPermission, requireEmpresa } 
  * cadastros compartilhados entre TI e Geotecnologia — libera quem tiver a
  * permissão em qualquer um dos módulos listados.
  */
-export function simpleCrudRouter({ table, columns, snakeToCamel, searchColumn = 'nome', modulo, empresa }) {
+export function simpleCrudRouter({ table, columns, snakeToCamel, searchColumn = 'nome', modulo, empresa, normalizeBody = (body) => body }) {
   const router = Router();
   const cols = ['id', ...columns, 'ativo', 'created_at', 'updated_at'];
   const empresaGate = empresa ? [requireEmpresa(empresa)] : [];
@@ -82,9 +82,10 @@ export function simpleCrudRouter({ table, columns, snakeToCamel, searchColumn = 
     ...empresaGate,
     permissionFor('criar'),
     asyncHandler(async (req, res) => {
-      const insertCols = columns.filter((c) => req.body[snakeToCamel[c] || c] !== undefined);
+      const body = normalizeBody(req.body);
+      const insertCols = columns.filter((c) => body[snakeToCamel[c] || c] !== undefined);
       if (insertCols.length === 0) throw badRequest('Nenhum campo informado.');
-      const values = insertCols.map((c) => req.body[snakeToCamel[c] || c]);
+      const values = insertCols.map((c) => body[snakeToCamel[c] || c]);
       const placeholders = insertCols.map((_, i) => `$${i + 1}`);
       const { rows } = await query(
         `INSERT INTO ${table} (${insertCols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING ${cols.join(', ')}`,
@@ -104,12 +105,13 @@ export function simpleCrudRouter({ table, columns, snakeToCamel, searchColumn = 
       if (!existing.rows[0]) throw notFound();
 
       const updatable = [...columns, 'ativo'];
+      const body = normalizeBody(req.body);
       const sets = [];
       const params = [];
       for (const c of updatable) {
         const key = snakeToCamel[c] || c;
-        if (req.body[key] !== undefined) {
-          params.push(req.body[key] === '' ? null : req.body[key]);
+        if (body[key] !== undefined) {
+          params.push(body[key] === '' ? null : body[key]);
           sets.push(`${c} = $${params.length}`);
         }
       }

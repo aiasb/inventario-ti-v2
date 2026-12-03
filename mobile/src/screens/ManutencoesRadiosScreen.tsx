@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -11,8 +11,10 @@ import { fonts } from '../theme/typography';
 import { radius, spacing } from '../theme/spacing';
 import { useAppData } from '../context/AppDataContext';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { repository } from '../data/repository';
 import { formatDate } from '../utils/format';
-import { ManutencaoRadio, STATUS_MANUTENCAO, StatusManutencao, statusManutencaoLabel } from '../types/models';
+import { ManutencaoRadio, STATUS_MANUTENCAO, StatusManutencao, TecnicoRadio, statusManutencaoLabel } from '../types/models';
 import { RootStackParamList } from '../navigation/types';
 import { NovaOsRadioSheet } from '../sheets/NovaOsRadioSheet';
 import { DetalheOsRadioSheet } from '../sheets/DetalheOsRadioSheet';
@@ -33,14 +35,28 @@ export function ManutencoesRadiosScreen() {
   const insets = useSafeAreaInsets();
   const { manutencoesRadios, insumos, alterarStatusOsRadio } = useAppData();
   const { podeCriar, podeEditar } = useAuth();
+  const { showToast } = useToast();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('Todos');
   const [osSheetVisible, setOsSheetVisible] = useState(false);
   const [statusSheetItem, setStatusSheetItem] = useState<ManutencaoRadio | null>(null);
+  const [statusDestino, setStatusDestino] = useState<StatusManutencao>();
   const [detalheItem, setDetalheItem] = useState<ManutencaoRadio | null>(null);
+  const [editItem, setEditItem] = useState<ManutencaoRadio | null>(null);
+  const [tecnicos, setTecnicos] = useState<TecnicoRadio[]>([]);
 
-  function changeStatus(item: ManutencaoRadio) {
+  useEffect(() => {
+    if (!statusSheetItem) return;
+    let active = true;
+    repository.listTecnicosRadio()
+      .then((data) => { if (active) setTecnicos(data); })
+      .catch(() => { if (active) showToast('Não foi possível carregar os técnicos.'); });
+    return () => { active = false; };
+  }, [statusSheetItem, showToast]);
+
+  function changeStatus(item: ManutencaoRadio, destino?: StatusManutencao) {
     if (!podeEditar('manutencoesRadios')) return;
+    setStatusDestino(destino);
     setStatusSheetItem(item);
   }
 
@@ -97,6 +113,29 @@ export function ManutencoesRadiosScreen() {
         <Text style={styles.meta}>
           {item.tipo} · {item.tecnico || 'sem técnico'} · {formatDate(item.data)}
         </Text>
+        {podeEditar('manutencoesRadios') && item.id > 0 && !item.pendingSync && (
+          <View style={styles.rowActions}>
+            <Pressable accessibilityRole="button" style={styles.rowAction}
+              onPress={(e) => { e.stopPropagation(); setEditItem(item); }}>
+              <Feather name="edit-2" size={14} color={colors.text} />
+              <Text style={styles.rowActionLabel}>Editar OS</Text>
+            </Pressable>
+            {item.status === 'Aberta' && (
+              <Pressable accessibilityRole="button" style={styles.rowAction}
+                onPress={(e) => { e.stopPropagation(); changeStatus(item, 'Em andamento'); }}>
+                <Feather name="play" size={14} color={colors.text} />
+                <Text style={styles.rowActionLabel}>Iniciar OS</Text>
+              </Pressable>
+            )}
+            {item.status === 'Em andamento' && (
+              <Pressable accessibilityRole="button" style={styles.rowAction}
+                onPress={(e) => { e.stopPropagation(); changeStatus(item, 'Concluida'); }}>
+                <Feather name="check" size={14} color={colors.text} />
+                <Text style={styles.rowActionLabel}>Concluir OS</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
       </Pressable>
     );
   };
@@ -167,16 +206,32 @@ export function ManutencoesRadiosScreen() {
 
       <NovaOsRadioSheet visible={osSheetVisible} onClose={() => setOsSheetVisible(false)} />
 
-      <DetalheOsRadioSheet visible={!!detalheItem} onClose={() => setDetalheItem(null)} item={detalheItem} />
+      {editItem && <NovaOsRadioSheet visible editing={editItem} onClose={() => setEditItem(null)} />}
+
+      <DetalheOsRadioSheet visible={!!detalheItem} onClose={() => setDetalheItem(null)} item={detalheItem}
+        onEdit={detalheItem && detalheItem.id > 0 && podeEditar('manutencoesRadios') ? () => {
+          setEditItem(detalheItem);
+          setDetalheItem(null);
+        } : undefined}
+      />
 
       <StatusOsSheet
         visible={!!statusSheetItem}
         onClose={() => setStatusSheetItem(null)}
         os={statusSheetItem?.os || ''}
         currentStatus={statusSheetItem?.status || 'Aberta'}
-        insumoRequiredFor={statusSheetItem?.insumos.length ? [] : ['Concluida']}
+        initialStatus={statusDestino}
+        insumoRequiredFor={['Concluida']}
         insumos={insumos}
-        onConfirm={(status, insumoIds) => statusSheetItem && alterarStatusOsRadio(statusSheetItem.id, status, insumoIds)}
+        insumosVinculados={statusSheetItem?.insumos}
+        designarTecnicoAoIniciar
+        tecnicoAtual={statusSheetItem?.tecnico}
+        tecnicos={tecnicos}
+        onConfirm={(status, insumoIds, tecnico) => {
+          if (!statusSheetItem) return;
+          void alterarStatusOsRadio(statusSheetItem.id, status, insumoIds, tecnico)
+            .catch((err) => showToast(err.message || 'Não foi possível mover a OS.'));
+        }}
       />
     </View>
   );
@@ -275,6 +330,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  rowActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  rowAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  rowActionLabel: {
+    color: colors.text,
+    fontFamily: fonts.bodyMedium,
+    fontSize: 12,
   },
   os: {
     fontFamily: fonts.mono,

@@ -239,7 +239,15 @@ export interface Radio {
 }
 
 /** ID exibido na listagem de rádios = sigla da área + código informado no cadastro. */
-export function radioIdExibicao(radio: Pick<Radio, 'area' | 'codigo'>): string {
+export function radioSiglaCompleta(area: Radio['area'], tipo: Radio['tipo'], idDigital: string | null): string {
+  const sigla = area?.sigla?.trim();
+  const digital = idDigital?.trim();
+  return sigla && tipo && digital ? sigla + (tipo === 'Movel' ? 'm' : 'p') + digital : '';
+}
+
+export function radioIdExibicao(radio: Pick<Radio, 'area' | 'codigo' | 'tipo' | 'idDigital'>): string {
+  const completo = radioSiglaCompleta(radio.area, radio.tipo, radio.idDigital);
+  if (completo) return completo;
   const texto = `${radio.area?.sigla || ''}${radio.codigo || ''}`;
   return texto || '—';
 }
@@ -326,6 +334,11 @@ export interface Ocorrencia {
   itens: OcorrenciaItem[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TecnicoRadio {
+  id: number;
+  nome: string;
 }
 
 export interface ManutencaoRadio {

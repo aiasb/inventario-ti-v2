@@ -37,6 +37,7 @@ import fornecedoresGeoRoutes from './routes/fornecedoresGeo.routes.js';
 import ocorrenciasRoutes from './routes/ocorrencias.routes.js';
 import colaboradoresRoutes from './routes/colaboradores.routes.js';
 import modelosRadioRoutes from './routes/modelosRadio.routes.js';
+import tecnicosGeoRoutes from './routes/tecnicosGeo.routes.js';
 
 export function createApp() {
   const app = express();
@@ -99,6 +100,7 @@ export function createApp() {
   v1.use('/ocorrencias', ocorrenciasRoutes);
   v1.use('/colaboradores', colaboradoresRoutes);
   v1.use('/modelos-radio', modelosRadioRoutes);
+  v1.use('/tecnicos-geo', tecnicosGeoRoutes);
   app.use('/api/v1', v1);
 
   app.use(notFoundHandler);

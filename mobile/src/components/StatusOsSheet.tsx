@@ -5,7 +5,8 @@ import { BottomSheet } from './BottomSheet';
 import { colors, withAlpha } from '../theme/colors';
 import { fonts } from '../theme/typography';
 import { radius, spacing, touchTarget } from '../theme/spacing';
-import { Insumo, STATUS_MANUTENCAO, StatusManutencao, statusManutencaoLabel } from '../types/models';
+import { Insumo, STATUS_MANUTENCAO, StatusManutencao, TecnicoRadio, statusManutencaoLabel } from '../types/models';
+import { SelectField } from './SelectField';
 
 function statusColor(status: StatusManutencao): string {
   if (status === 'Concluida') return colors.accent;
@@ -18,43 +19,58 @@ interface StatusOsSheetProps {
   onClose: () => void;
   os: string;
   currentStatus: StatusManutencao;
-  onConfirm: (status: StatusManutencao, insumoIds?: number[]) => void;
+  initialStatus?: StatusManutencao;
+  onConfirm: (status: StatusManutencao, insumoIds?: number[], tecnico?: TecnicoRadio) => void;
   /** Status para os quais é obrigatório informar ao menos um insumo utilizado antes de confirmar. */
   insumoRequiredFor?: StatusManutencao[];
   insumos?: Insumo[];
+  insumosVinculados?: Pick<Insumo, 'id' | 'nome'>[];
+  designarTecnicoAoIniciar?: boolean;
+  tecnicoAtual?: string | null;
+  tecnicos?: TecnicoRadio[];
 }
 
 /** Bottom sheet customizado para mover uma OS de status — substitui os
  * Alert.alert nativos por um fluxo em duas etapas (escolher → confirmar)
  * dentro do próprio visual do app. */
-export function StatusOsSheet({ visible, onClose, os, currentStatus, onConfirm, insumoRequiredFor, insumos }: StatusOsSheetProps) {
+export function StatusOsSheet({ visible, onClose, os, currentStatus, initialStatus, onConfirm, insumoRequiredFor, insumos, insumosVinculados, designarTecnicoAoIniciar, tecnicoAtual, tecnicos }: StatusOsSheetProps) {
   const [selected, setSelected] = useState<StatusManutencao | null>(null);
   const [insumoIds, setInsumoIds] = useState<number[]>([]);
+  const [tecnicoNome, setTecnicoNome] = useState('');
 
   useEffect(() => {
     if (visible) {
-      setSelected(null);
-      setInsumoIds([]);
+      setSelected(initialStatus ?? null);
+      setInsumoIds(insumosVinculados?.map(({ id }) => id) ?? []);
+      setTecnicoNome(tecnicoAtual?.trim() ? `Manter ${tecnicoAtual}` : '');
     }
-  }, [visible]);
+  }, [visible, tecnicoAtual, initialStatus, insumosVinculados]);
 
   const opcoes = STATUS_MANUTENCAO.filter((s) => s !== currentStatus);
   const precisaInsumo = !!selected && !!insumoRequiredFor?.includes(selected);
-  const insumoOptions = (insumos || []).filter((i) => i.ativo);
+  const insumosAtivos = (insumos ?? []).filter((i) => i.ativo);
+  const insumoOptions = [
+    ...insumosAtivos,
+    ...(insumosVinculados ?? []).filter((item) => !insumosAtivos.some(({ id }) => id === item.id)),
+  ];
+  const podeDesignarTecnico = selected === 'Em andamento' && designarTecnicoAoIniciar;
+  const manterTecnico = tecnicoAtual?.trim() ? `Manter ${tecnicoAtual}` : '';
+  const tecnico = podeDesignarTecnico ? tecnicos?.find(({ nome }) => nome === tecnicoNome) : undefined;
+  const confirmDisabled = (precisaInsumo && !insumoIds.length) ||
+    (podeDesignarTecnico && !tecnico && !(manterTecnico && tecnicoNome === manterTecnico));
 
   function toggleInsumo(id: number) {
     setInsumoIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
   function handleConfirm() {
-    if (!selected) return;
-    if (precisaInsumo && insumoIds.length === 0) return;
-    onConfirm(selected, insumoIds.length ? insumoIds : undefined);
+    if (!selected || confirmDisabled) return;
+    onConfirm(selected, precisaInsumo ? insumoIds : undefined, tecnico);
     onClose();
   }
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} heightPercent={selected ? (precisaInsumo ? 0.62 : 0.32) : 0.42}>
+    <BottomSheet visible={visible} onClose={onClose} heightPercent={selected ? (precisaInsumo || podeDesignarTecnico ? 0.62 : 0.32) : 0.42}>
       <Text style={styles.os}>{os}</Text>
 
       {!selected && (
@@ -83,9 +99,16 @@ export function StatusOsSheet({ visible, onClose, os, currentStatus, onConfirm, 
             <Text style={[styles.confirmBadgeText, { color: statusColor(selected) }]}>{statusManutencaoLabel(selected)}</Text>
           </View>
           <Text style={styles.confirmText}>Confirma mover esta OS para o status acima?</Text>
+          {podeDesignarTecnico && (
+            <SelectField label="Técnico responsável" required searchable value={tecnicoNome}
+              options={[...(manterTecnico ? [manterTecnico] : []), ...(tecnicos ?? []).map(({ nome }) => nome)]} onChange={setTecnicoNome} />
+          )}
           {precisaInsumo && (
             <View style={styles.insumoWrap}>
               <Text style={styles.insumoLabel}>Insumos utilizados * (selecione um ou mais)</Text>
+              {!insumoOptions.length && (
+                <Text style={styles.insumoLabel}>Cadastre um insumo ativo em Cadastros → Insumos.</Text>
+              )}
               <ScrollView style={{ maxHeight: 180 }} showsVerticalScrollIndicator={false}>
                 {insumoOptions.map((i) => {
                   const checked = insumoIds.includes(i.id);
@@ -104,8 +127,8 @@ export function StatusOsSheet({ visible, onClose, os, currentStatus, onConfirm, 
               <Text style={styles.cancelText}>Voltar</Text>
             </Pressable>
             <Pressable
-              style={[styles.confirmBtn, precisaInsumo && insumoIds.length === 0 && { opacity: 0.5 }]}
-              disabled={precisaInsumo && insumoIds.length === 0}
+              style={[styles.confirmBtn, confirmDisabled && { opacity: 0.5 }]}
+              disabled={confirmDisabled}
               onPress={handleConfirm}
             >
               <Text style={styles.confirmBtnText}>Confirmar</Text>

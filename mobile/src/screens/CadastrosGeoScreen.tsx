@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -26,7 +26,7 @@ interface FieldConfig {
 }
 
 interface TabConfig {
-  key: 'frotas' | 'areas-geo' | 'responsaveis' | 'modelos' | 'status-ativo' | 'insumos' | 'transportadoras' | 'fornecedores-geo';
+  key: 'frotas' | 'areas-geo' | 'responsaveis' | 'modelos' | 'status-ativo' | 'insumos' | 'tecnicos-geo' | 'transportadoras' | 'fornecedores-geo';
   label: string;
   fields?: FieldConfig[];
   title?: (item: any) => string;
@@ -86,6 +86,12 @@ const TABS: TabConfig[] = [
     subtitle: () => '',
   },
   {
+    key: 'tecnicos-geo',
+    label: 'Técnicos',
+    fields: [{ key: 'nome', label: 'Nome', required: true }],
+    title: (item) => item.nome,
+  },
+  {
     // Usadas na Gestão de Ocorrências (envio de rádios para reparo externo).
     key: 'transportadoras',
     label: 'Transportadoras',
@@ -118,6 +124,7 @@ async function listFor(key: TabConfig['key']): Promise<any[]> {
   if (key === 'frotas') return repository.listFrotas(false);
   if (key === 'status-ativo') return repository.listStatusAtivo(false);
   if (key === 'insumos') return repository.listInsumos(false);
+  if (key === 'tecnicos-geo') return repository.listCadastroTecnicosRadio();
   if (key === 'transportadoras') return repository.listTransportadoras(false);
   if (key === 'fornecedores-geo') return repository.listFornecedoresGeo(false);
   return repository.listAreasGeo(false);
@@ -127,6 +134,7 @@ async function createFor(key: TabConfig['key'], body: any) {
   if (key === 'frotas') return repository.createFrota(body);
   if (key === 'status-ativo') return repository.createStatusAtivo(body);
   if (key === 'insumos') return repository.createInsumo(body);
+  if (key === 'tecnicos-geo') return repository.createTecnicoRadio(body);
   if (key === 'transportadoras') return repository.createTransportadora(body);
   if (key === 'fornecedores-geo') return repository.createFornecedorGeo(body);
   return repository.createAreaGeo(body);
@@ -136,6 +144,7 @@ async function updateFor(key: TabConfig['key'], id: number, body: any) {
   if (key === 'frotas') return repository.updateFrota(id, body);
   if (key === 'status-ativo') return repository.updateStatusAtivo(id, body);
   if (key === 'insumos') return repository.updateInsumo(id, body);
+  if (key === 'tecnicos-geo') return repository.updateTecnicoRadio(id, body);
   if (key === 'transportadoras') return repository.updateTransportadora(id, body);
   if (key === 'fornecedores-geo') return repository.updateFornecedorGeo(id, body);
   return repository.updateAreaGeo(id, body);
@@ -145,6 +154,7 @@ async function deleteFor(key: TabConfig['key'], id: number) {
   if (key === 'frotas') return repository.deleteFrota(id);
   if (key === 'status-ativo') return repository.deleteStatusAtivo(id);
   if (key === 'insumos') return repository.deleteInsumo(id);
+  if (key === 'tecnicos-geo') return repository.deleteTecnicoRadio(id);
   if (key === 'transportadoras') return repository.deleteTransportadora(id);
   if (key === 'fornecedores-geo') return repository.deleteFornecedorGeo(id);
   return repository.deleteAreaGeo(id);
@@ -167,24 +177,26 @@ export function CadastrosGeoScreen() {
   const isModelos = activeTabKey === 'modelos';
   const isTabelaGenerica = !isResponsaveis && !isModelos;
 
-  const [items, setItems] = useState<(Frota | AreaGeo)[]>([]);
+  const [items, setItems] = useState<{ id: number; ativo: boolean }[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<Record<string, string>>(emptyForm(tab));
   const [saving, setSaving] = useState(false);
+  const currentTab = useRef(activeTabKey);
 
   const load = useCallback(async () => {
-    if (!isTabelaGenerica) return;
+    if (!isTabelaGenerica || currentTab.current !== activeTabKey) return;
     setLoading(true);
     try {
       const data = await listFor(activeTabKey);
-      setItems(data);
+      if (currentTab.current === activeTabKey) setItems(data);
+    } catch (err) {
+      if (currentTab.current === activeTabKey) showToast(err instanceof Error ? err.message : 'Não foi possível carregar os cadastros.');
     } finally {
-      setLoading(false);
+      if (currentTab.current === activeTabKey) setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTabKey]);
+  }, [activeTabKey, isTabelaGenerica, showToast]);
 
   useEffect(() => {
     load();
@@ -265,7 +277,14 @@ export function CadastrosGeoScreen() {
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabsRow}>
         {TABS.map((t) => (
-          <Chip key={t.key} label={t.label} active={t.key === activeTabKey} onPress={() => setActiveTabKey(t.key)} />
+          <Chip key={t.key} label={t.label} active={t.key === activeTabKey} onPress={() => {
+            if (t.key === activeTabKey) return;
+            currentTab.current = t.key;
+            setItems([]);
+            setShowForm(false);
+            setLoading(true);
+            setActiveTabKey(t.key);
+          }} />
         ))}
       </ScrollView>
 

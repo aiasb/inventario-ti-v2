@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Alert, Modal, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Header } from '../components/Header';
@@ -172,7 +173,7 @@ export function ConfiguracoesScreen() {
       </ScrollView>
 
       <InfoModal visible={sobreVisible} onClose={() => setSobreVisible(false)} title="Sobre">
-        <Text style={styles.modalText}>Inventário TI · Usina Caçu{'\n'}Versão 2.0.0 (mobile)</Text>
+        <Text style={styles.modalText}>Inventário TI · Usina Caçu{'\n'}Versão {Constants.expoConfig?.version}</Text>
         <Text style={[styles.modalText, { marginTop: 8, color: colors.textMuted }]}>
           Conectado a {serverUrl}
         </Text>

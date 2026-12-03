@@ -213,7 +213,7 @@ async function dispatchOnce(sessionScope: string, item: StoredQueueItem): Promis
         return { ok: true };
       }
       case 'alterarStatusOsRadio': {
-        await repository.updateManutencaoRadioStatus(resolveId('osRadio', item.op.manutencaoRadioId), item.op.status, item.op.insumoIds, idem);
+        await repository.updateManutencaoRadioStatus(resolveId('osRadio', item.op.manutencaoRadioId), item.op.status, item.op.insumoIds, idem, item.op.tecnicoId);
         return { ok: true };
       }
     }
